@@ -1,0 +1,15 @@
+{
+  "name": "unicode-normalization-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use unicode-normalization-rattle, proved Unicode normalization for Rattle: NFC, NFD, NFKC and NFKD, as UAX #15 and Unicode 18.0.0 define them.",
+  "plugins": [
+    {
+      "name": "unicode-normalization-rattle",
+      "source": "./",
+      "description": "Use unicode-normalization-rattle, proved Unicode normalization for Rattle: NFC, NFD, NFKC and NFKD, as UAX #15 and Unicode 18.0.0 define them."
+    }
+  ]
+}

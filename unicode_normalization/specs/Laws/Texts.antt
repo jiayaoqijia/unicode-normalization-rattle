@@ -1,0 +1,118 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the characters of a `&str` are, as its `chars` iterator gives them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Characters use characters_back
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii, encode_length
+from Rattle.core.specs.Text.Characters use characters_of, characters_within, first_character
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsFirst, IsScalar, Takes, byte_at, encode, encode_all
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, Yields
+from Rattle.unicode_normalization.specs use check_from, form, quick_check
+from Rattle.unicode_normalization.specs.Laws.Checks use check-plain
+from Rattle.unicode_normalization.specs.Laws.Quick use quick-yes
+from Rattle.unicode_normalization.specs.Laws.Tables use facts
+from Rattle.unicode_normalization.specs.Laws.Walk use low-plain
+from Rattle.unicode_normalization.types use Yes
+from native.List use drop, drop_left, length, length-append
+from std.Bool use Bool
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+first_is_read : (c : ℕ) (rest : List ℕ) → IsScalar c → first_character (encode c ++ rest) ≡ c
+first_is_read c rest is_scalar = grind
+
+has_first : (c : ℕ) (rest : List ℕ) → (byte : ℕ) × (more : List ℕ) × (encode c ++ rest ≡ byte ∷ more)
+has_first c rest = (byte_at (encode c) 0, drop 1 (encode c) ++ rest, grind)
+
+within_prefix : (read rest : List ℕ) (fuel : ℕ) → AreScalars read → length (encode_all read) ≤ fuel →
+    (x : List ℕ) × (characters_within fuel (encode_all read ++ rest) ≡ read ++ x)
+within_prefix [] rest fuel _ _ = (characters_within fuel rest, refl)
+within_prefix (c ∷ later) rest zero _ fits =
+    absurd (omega only (fits, length-append (encode c) (encode_all later), encode_length c))
+within_prefix (c ∷ later) rest (suc fuel) scalars fits =
+    let tail = encode_all later ++ rest in
+    let assoc : encode_all (c ∷ later) ++ rest ≡ encode c ++ tail = append_assoc (encode c) (encode_all later) rest in
+    let (byte, more, whole) = has_first c tail in
+    let is_c : first_character (byte ∷ more) ≡ c = ap first_character (sym whole) ∙ first_is_read c tail scalars.0 in
+    let is_rest : drop (length (encode c)) (byte ∷ more) ≡ tail =
+      ap (drop (length (encode c))) (sym whole) ∙ drop_left (encode c) tail in
+    let (x, inner) =
+      within_prefix later rest fuel scalars.1
+        (omega only (fits, length-append (encode c) (encode_all later), encode_length c)) in
+    (x,
+    ap (characters_within (suc fuel)) (assoc ∙ whole)
+    ∙ ap (λ it. it ∷ characters_within fuel (drop (length (encode it)) (byte ∷ more))) is_c
+    ∙ ap (λ it. c ∷ characters_within fuel it) is_rest
+    ∙ ap (λ it. c ∷ it) inner)
+
+-- A text that begins with the encoding of some characters has them as its first characters.
+pub characters-prefix : (read rest : List ℕ) → AreScalars read →
+    (x : List ℕ) × (characters_of (encode_all read ++ rest) ≡ read ++ x)
+characters-prefix read rest scalars =
+    within_prefix read rest (length (encode_all read ++ rest)) scalars
+      (omega only (length-append (encode_all read) rest))
+
+mod _ {ℓ} where
+  -- What the `chars` iterator gave, and what it has left.
+  pub yields-chars : (before read after : List ℕ) → Yields (Lifted {ℓ} (Takes IsFirst)) before read after →
+      AreScalars read × (before ≡ encode_all read ++ after)
+  yields-chars before [] after same = (tt, same.lower)
+  yields-chars before (c ∷ read) after (next, step, rest) =
+      let (scalars, is) = yields-chars next read after rest in
+      ((step.lower.0, scalars),
+      step.lower.1 ∙ ap (λ it. encode c ++ it) is ∙ sym (append_assoc (encode c) (encode_all read) after))
+
+  pub drains-chars : (before read : List ℕ) → Drains (Lifted {ℓ} (Takes IsFirst)) before read →
+      AreScalars read × (before ≡ encode_all read)
+  drains-chars before [] (after, step) = (tt, step.lower.2)
+  drains-chars before (c ∷ read) (next, step, rest) =
+      let (scalars, is) = drains-chars next read rest in
+      ((step.lower.0, scalars), step.lower.1 ∙ ap (λ it. encode c ++ it) is)
+
+  -- The `chars` iterator gives the characters of the text.
+  pub drains-characters : (before read : List ℕ) → Drains (Lifted {ℓ} (Takes IsFirst)) before read →
+      characters_of before ≡ read
+  drains-characters before read drains =
+      let (scalars, is) = drains-chars before read drains in
+      ap characters_of is ∙ characters_back read scalars
+
+  pub yields-characters : (before read after : List ℕ) → Yields (Lifted {ℓ} (Takes IsFirst)) before read after →
+      (x : List ℕ) × (characters_of before ≡ read ++ x)
+  yields-characters before read after yields =
+      let (scalars, is) = yields-chars before read after yields in
+      let (x, found) = characters-prefix read after scalars in
+      (x, ap characters_of is ∙ found)
+
+-- ---- ASCII
+
+ascii_rest : (byte : ℕ) (rest : List ℕ) → IsAscii (byte ∷ rest) → (byte < 0x80) × IsAscii rest
+ascii_rest byte rest all = (all 0 byte omega refl, λ i later below found. all (suc i) later (omega only below) found)
+
+ascii_encoded : (bytes : List ℕ) → IsAscii bytes → AreScalars bytes × (encode_all bytes ≡ bytes)
+ascii_encoded [] _ = (tt, refl)
+ascii_encoded (byte ∷ rest) all =
+    let (small, later) = ascii_rest byte rest all in
+    let (scalars, is) = ascii_encoded rest later in
+    let one : IsScalar byte = inl (omega only small) in
+    ((one, scalars), ap (λ it. it ++ encode_all rest) (encode_ascii small) ∙ ap (λ it. byte ∷ it) is)
+
+pub ascii-characters : (bytes : List ℕ) → IsAscii bytes → characters_of bytes ≡ bytes
+ascii-characters bytes all =
+    let (scalars, is) = ascii_encoded bytes all in
+    ap characters_of (sym is) ∙ characters_back bytes scalars
+
+ascii_check : (k composed : Bool) (bytes : List ℕ) (last : ℕ) → IsAscii bytes → check_from k composed last Yes bytes ≡ Yes
+unfolding check_from
+ascii_check _ _ [] _ _ = refl
+ascii_check k composed (byte ∷ rest) last all =
+    let (small, later) = ascii_rest byte rest all in
+    check-plain k composed last Yes byte rest (low-plain k byte (omega only small)) ∙ ascii_check k composed rest 0 later
+
+-- ASCII is in every form.
+pub ascii-form : (k composed : Bool) (bytes : List ℕ) → IsAscii bytes → form k composed bytes ≡ bytes
+unfolding quick_check
+ascii-form k composed bytes all = quick-yes k (facts k) composed bytes (ascii_check k composed bytes 0 all)

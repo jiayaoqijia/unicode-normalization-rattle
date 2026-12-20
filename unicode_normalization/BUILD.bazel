@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "unicode_normalization",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

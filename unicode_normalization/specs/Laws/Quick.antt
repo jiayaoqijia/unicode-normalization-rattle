@@ -1,0 +1,350 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The quick check: if it says Yes, the text is in the form, and if it says No, it isn't.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.specs use
+    ccc, check_from, compose, compose_after, composite, decompose, decomposition, form, is_blocked, is_reorderable, is_second, nfc, nfd, nfkc,
+    nfkd, order, put, quick_check, quick_property, starts_with_second
+from Rattle.unicode_normalization.specs.Laws.Checking use AreWhole, compose-whole
+from Rattle.unicode_normalization.specs.Laws.Composing use compose-ordered
+from Rattle.unicode_normalization.specs.Laws.Keeping use
+    AreInert, AtLeast, composes_free, inert_stay, one_step, past_marks
+from Rattle.unicode_normalization.specs.Laws.Ordering use
+    Fits, IsOrdered, order-append, order-ordered, order_is, ordered_left, ordered_right, puts, starter_stays
+from Rattle.unicode_normalization.specs.Laws.Recomposing use
+    AreAtoms, Facts, are_marks, atoms-append, decompose-append, decompose-atoms, decompose_is, marks_last, order-atoms
+from Rattle.unicode_normalization.specs.Laws.Splitting use composed_split
+from Rattle.unicode_normalization.types use Maybe, No, Yes, quick-IsNormalized as IsNormalized
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A decomposition followed by marks that compose with nothing
+
+are_marks-at_least : (x : List ℕ) → are_marks x ≡ true → AtLeast 1 x
+are_marks-at_least [] _ = tt
+are_marks-at_least (c ∷ x) is = (grind only is, are_marks-at_least x (grind_qf only is))
+
+past_all : (x : List ℕ) (l a : ℕ) (marks : List ℕ) → compose_after l [] x ≡ [ a ] → IsOrdered x →
+    marks_last x ≡ true → IsOrdered marks → AreInert marks → compose_after l [] (puts x marks) ≡ a ∷ marks
+unfolding puts compose_after is_blocked
+past_all [] l a marks is _ _ _ inert = inert_stay l [] marks inert ∙ ap (λ it. it ++ marks) is
+past_all (c ∷ x) l a marks is sorted last sorted_marks inert =
+    go (eqb (ccc c) 0) refl (one_step l c x a is) (λ p. past_all x p a marks)
+  where
+    go : (z : Bool) → eqb (ccc c) 0 ≡ z → (p : ℕ) × (composite l c ≡ some p) × (compose_after p [] x ≡ [ a ]) →
+        ((p : ℕ) → compose_after p [] x ≡ [ a ] → IsOrdered x → marks_last x ≡ true → IsOrdered marks →
+          AreInert marks → compose_after p [] (puts x marks) ≡ a ∷ marks) →
+        compose_after l [] (put c (puts x marks)) ≡ a ∷ marks
+    go true zero found later =
+        ap (compose_after l []) (starter_stays c (puts x marks) (grind only zero))
+        ∙ composes_free l [] c found.0 (puts x marks) refl found.1
+        ∙ later found.0 found.2 sorted.1 (grind_qf only (zero, last)) sorted_marks inert
+    go false positive _ _ =
+        past_marks (c ∷ x) l a [] marks is sorted
+          (grind only positive, are_marks-at_least x (grind_qf only (positive, last))) refl sorted_marks inert
+
+-- ---- Texts whose characters all have the property Yes
+
+abbrev pub IsYes : (compatibly : Bool) → ℕ → Type 0
+IsYes k c = (compose (decomposition k c) ≡ [ c ]) × (starts_with_second (decomposition k c) ≡ false)
+
+abbrev pub AreYes : (compatibly : Bool) → List ℕ → Type 0
+AreYes _ [] = Unit {0}
+AreYes k (c ∷ text) = IsYes k c × AreYes k text
+
+record Start (k : Bool) (c : ℕ) : Type 0 where
+  d : ℕ
+  rest : List ℕ
+  is : decomposition k c ≡ d ∷ rest
+  starter : ccc d ≡ 0
+  alone : is_second d ≡ false
+  last : marks_last rest ≡ true
+  whole : compose_after d [] rest ≡ [ c ]
+
+record Mark (k : Bool) (c : ℕ) : Type 0 where
+  positive : 0 < ccc c
+  alone : is_second c ≡ false
+  atom : decomposition k c ≡ [ c ]
+
+mod _ (k : Bool) (facts : Facts k) where
+  kind : (c : ℕ) → IsYes k c → Start k c ⊎ Mark k c
+  unfolding starts_with_second compose
+  kind c (whole, first) =
+      let found = facts.first c in
+      let alone : is_second found.0 ≡ false = sym (ap starts_with_second found.2) ∙ first in
+      elim (facts.shape c found.0 found.1 found.2 whole alone) [
+        inl start ↦
+          inl
+            record {
+              d = found.0;
+              rest = found.1;
+              is = found.2;
+              starter = start.0;
+              alone = alone;
+              last = start.1;
+              whole = sym (ap compose found.2 ∙ rw start.0 refl) ∙ whole;
+            }
+      | inr mark ↦
+          inr
+            record {
+              positive = mark.0;
+              alone = sym (ap starts_with_second mark.1) ∙ first;
+              atom = mark.1;
+            }
+      ]
+
+  one : (c : ℕ) (marks : List ℕ) → Start k c → IsOrdered marks → AreInert marks → AreAtoms k marks →
+      compose (order (decompose k (c ∷ marks))) ≡ c ∷ marks
+  unfolding decompose order puts compose
+  one c marks start sorted inert atoms =
+      let pieces : decompose k (c ∷ marks) ≡ start.d ∷ start.rest ++ marks =
+        ap (λ it. it ++ decompose k marks) start.is ∙ ap (λ it. start.d ∷ start.rest ++ it) (decompose_is k marks atoms) in
+      let in_order : order (start.d ∷ start.rest ++ marks) ≡ start.d ∷ puts start.rest marks =
+        starter_stays start.d (order (start.rest ++ marks)) start.starter
+        ∙ ap (λ it. start.d ∷ it) (order-append start.rest marks ∙ ap (puts start.rest) (order_is marks sorted)) in
+      ap (λ it. compose (order it)) pieces ∙ ap compose in_order ∙ rw start.starter refl
+      ∙ past_all start.rest start.d c marks start.whole (subst IsOrdered start.is (facts.ordered c)).1 start.last sorted
+          inert
+
+  -- ---- Why Yes is right
+
+  add_mark : (marks : List ℕ) (c : ℕ) → Mark k c → AreInert marks → AreInert (marks ++ [ c ])
+  add_mark [] _ mark _ = (mark.positive, mark.alone, tt)
+  add_mark (_ ∷ marks) c mark (positive, alone, rest) = (positive, alone, add_mark marks c mark rest)
+
+  -- A text that begins with a start and some marks.
+  from_start : (text : List ℕ) (c : ℕ) (marks : List ℕ) → Start k c → AreInert marks → AreAtoms k marks →
+      IsOrdered (marks ++ text) → AreYes k text →
+      compose (order (decompose k (c ∷ marks ++ text))) ≡ c ∷ marks ++ text
+  from_start [] c marks start inert atoms sorted _ =
+      ap (λ it. compose (order (decompose k (c ∷ it)))) (append-nil marks)
+      ∙ one c marks start (subst IsOrdered (append-nil marks) sorted) inert atoms
+      ∙ ap (λ it. c ∷ it) (sym (append-nil marks))
+  from_start (e ∷ text) c marks start inert atoms sorted (yes_e, rest) =
+      go (kind e yes_e) (from_start text c (marks ++ [ e ]) start) (λ start. from_start text e [] start tt tt)
+    where
+      go : Start k e ⊎ Mark k e →
+          (AreInert (marks ++ [ e ]) → AreAtoms k (marks ++ [ e ]) → IsOrdered ((marks ++ [ e ]) ++ text) →
+            AreYes k text →
+            compose (order (decompose k (c ∷ (marks ++ [ e ]) ++ text))) ≡ c ∷ (marks ++ [ e ]) ++ text) →
+          (Start k e → IsOrdered text → AreYes k text → compose (order (decompose k (e ∷ text))) ≡ e ∷ text) →
+          compose (order (decompose k (c ∷ marks ++ e ∷ text))) ≡ c ∷ marks ++ e ∷ text
+      go (inl next) _ later =
+          composed_split k (c ∷ marks) e text next.d next.rest next.is next.starter next.alone
+          ∙ ap (λ it. it ++ compose (order (decompose k (e ∷ text))))
+              (one c marks start (ordered_left marks (e ∷ text) sorted) inert atoms)
+          ∙ ap (λ it. (c ∷ marks) ++ it) (later next (ordered_right marks (e ∷ text) sorted).1 rest)
+      go (inr mark) later _ =
+          let same : (marks ++ [ e ]) ++ text ≡ marks ++ e ∷ text = append_assoc marks [ e ] text in
+          ap (λ it. compose (order (decompose k (c ∷ it)))) (sym same)
+          ∙ later (add_mark marks e mark inert) (atoms-append k marks [ e ] atoms (mark.atom, tt))
+              (subst IsOrdered (sym same) sorted) rest
+          ∙ ap (λ it. c ∷ it) same
+
+  only_marks : (marks : List ℕ) → AreInert marks → compose marks ≡ marks
+  unfolding compose
+  only_marks [] _ = refl
+  only_marks (m ∷ marks) (positive, _, rest) = go (eqb (ccc m) 0) refl (only_marks marks rest)
+    where
+      go : (z : Bool) → eqb (ccc m) 0 ≡ z → compose marks ≡ marks →
+          cond z (compose_after m [] marks) (m ∷ compose marks) ≡ m ∷ marks
+      go true zero _ = absurd (grind only (zero, positive))
+      go false _ later = ap (λ it. m ∷ it) later
+
+  from_marks : (marks : List ℕ) → AreInert marks → AreAtoms k marks → IsOrdered marks →
+      compose (order (decompose k marks)) ≡ marks
+  from_marks marks inert atoms sorted =
+      ap (λ it. compose (order it)) (decompose_is k marks atoms) ∙ ap compose (order_is marks sorted)
+      ∙ only_marks marks inert
+
+  from_any : (text marks : List ℕ) → AreInert marks → AreAtoms k marks → IsOrdered (marks ++ text) → AreYes k text →
+      compose (order (decompose k (marks ++ text))) ≡ marks ++ text
+  from_any [] marks inert atoms sorted _ =
+      ap (λ it. compose (order (decompose k it))) (append-nil marks)
+      ∙ from_marks marks inert atoms (subst IsOrdered (append-nil marks) sorted)
+      ∙ sym (append-nil marks)
+  from_any (e ∷ text) marks inert atoms sorted (yes_e, rest) = go (kind e yes_e) (from_any text (marks ++ [ e ]))
+    where
+      go : Start k e ⊎ Mark k e →
+          (AreInert (marks ++ [ e ]) → AreAtoms k (marks ++ [ e ]) → IsOrdered ((marks ++ [ e ]) ++ text) →
+            AreYes k text →
+            compose (order (decompose k ((marks ++ [ e ]) ++ text))) ≡ (marks ++ [ e ]) ++ text) →
+          compose (order (decompose k (marks ++ e ∷ text))) ≡ marks ++ e ∷ text
+      go (inl next) _ =
+          let sorted_marks : IsOrdered marks = ordered_left marks (e ∷ text) sorted in
+          composed_split k marks e text next.d next.rest next.is next.starter next.alone
+          ∙ ap (λ it. it ++ compose (order (decompose k (e ∷ text)))) (from_marks marks inert atoms sorted_marks)
+          ∙ ap (λ it. marks ++ it) (from_start text e [] next tt tt (ordered_right marks (e ∷ text) sorted).1 rest)
+      go (inr mark) later =
+          let same : (marks ++ [ e ]) ++ text ≡ marks ++ e ∷ text = append_assoc marks [ e ] text in
+          ap (λ it. compose (order (decompose k it))) (sym same)
+          ∙ later (add_mark marks e mark inert) (atoms-append k marks [ e ] atoms (mark.atom, tt))
+              (subst IsOrdered (sym same) sorted) rest
+          ∙ same
+
+  pub yes-composed : (text : List ℕ) → IsOrdered text → AreYes k text → compose (order (decompose k text)) ≡ text
+  yes-composed text sorted yeses = from_any text [] tt tt sorted yeses
+
+-- ---- The forms by their two properties
+
+pub decomposed_is : (k : Bool) (text : List ℕ) → form k false text ≡ order (decompose k text)
+unfolding form nfd nfkd
+decomposed_is false _ = refl
+decomposed_is true _ = refl
+
+pub composed_is : (k : Bool) (text : List ℕ) → form k true text ≡ compose (order (decompose k text))
+unfolding form nfc nfkc nfd nfkd
+composed_is false _ = refl
+composed_is true _ = refl
+
+-- ---- What the check goes through
+
+abbrev pub FitsLast : (last : ℕ) → List ℕ → Type 0
+FitsLast _ [] = Unit {0}
+FitsLast last (c ∷ _) = ltb (ccc c) last && ltb 0 (ccc c) ≡ false
+
+fits-fits_last : (c : ℕ) (text : List ℕ) → Fits c text → FitsLast (ccc c) text
+unfolding is_reorderable
+fits-fits_last _ [] _ = tt
+fits-fits_last c (d ∷ _) fits = grind_qf
+
+fits_last-fits : (c : ℕ) (text : List ℕ) → FitsLast (ccc c) text → Fits c text
+unfolding is_reorderable
+fits_last-fits _ [] _ = tt
+fits_last-fits c (d ∷ _) fits = grind_qf
+
+abbrev pub Each : (ℕ → Type 0) → List ℕ → Type 0
+Each _ [] = Unit {0}
+Each P (c ∷ text) = P c × Each P text
+
+mod _ (k composed : Bool) where
+  check-yes : (text : List ℕ) (last : ℕ) (result : IsNormalized) → check_from k composed last result text ≡ Yes →
+      (result ≡ Yes) × FitsLast last text × IsOrdered text × Each (λ c. quick_property k composed c ≡ Yes) text
+  unfolding check_from
+  check-yes [] _ _ is = (is, tt, tt, tt)
+  check-yes (c ∷ text) last result is =
+      go (check-yes text (ccc c)) (ltb (ccc c) last && ltb 0 (ccc c)) refl (quick_property k composed c) refl is
+    where
+      go : ((result : IsNormalized) → check_from k composed (ccc c) result text ≡ Yes →
+            (result ≡ Yes) × FitsLast (ccc c) text × IsOrdered text
+              × Each (λ c. quick_property k composed c ≡ Yes) text) →
+          (b : Bool) → ltb (ccc c) last && ltb 0 (ccc c) ≡ b →
+          (property : IsNormalized) → quick_property k composed c ≡ property →
+          cond b No (
+              elim property [
+                Yes ↦ check_from k composed (ccc c) result text
+              | No ↦ No
+              | Maybe ↦ check_from k composed (ccc c) Maybe text
+              ]) ≡ Yes →
+          (result ≡ Yes) × FitsLast last (c ∷ text) × IsOrdered (c ∷ text)
+            × Each (λ c. quick_property k composed c ≡ Yes) (c ∷ text)
+      go _ true _ _ _ is = absurd (cc only is)
+      go _ false _ No _ is = absurd (cc only is)
+      go later false _ Maybe _ is = let wrong : Maybe ≡ Yes = (later Maybe is).0 in absurd (cc only wrong)
+      go later false fits Yes property is =
+          let it = later result is in (it.0, fits, (fits_last-fits c text it.1, it.2), (property, it.3))
+
+  check-not_no : (text : List ℕ) (last : ℕ) (result : IsNormalized) → FitsLast last text → IsOrdered text →
+      Each (λ c. quick_property k composed c ≢ No) text → result ≢ No →
+      check_from k composed last result text ≢ No
+  unfolding check_from
+  check-not_no [] _ _ _ _ _ known = known
+  check-not_no (c ∷ text) last result fits (next, rest) (property, more) known =
+      rw fits (go (quick_property k composed c) property (check-not_no text (ccc c)))
+    where
+      go : (property : IsNormalized) → property ≢ No →
+          ((result : IsNormalized) → FitsLast (ccc c) text → IsOrdered text →
+            Each (λ c. quick_property k composed c ≢ No) text → result ≢ No →
+            check_from k composed (ccc c) result text ≢ No) →
+          elim property [
+            Yes ↦ check_from k composed (ccc c) result text
+          | No ↦ No
+          | Maybe ↦ check_from k composed (ccc c) Maybe text
+          ] ≢ No
+      go Yes _ later = later result (fits-fits_last c text next) rest more known
+      go No wrong _ = absurd (wrong refl)
+      go Maybe _ later = later Maybe (fits-fits_last c text next) rest more λ it. cc only it
+
+property-yes : (k composed : Bool) (c : ℕ) → quick_property k composed c ≡ Yes →
+    (form k composed [ c ] ≡ [ c ]) × (composed && starts_with_second (decomposition k c) ≡ false)
+unfolding quick_property
+property-yes k composed c is =
+    let same : text_eq (form k composed [ c ]) [ c ] ≡ true = grind_qf only is in
+    ((text_eq-eq (form k composed [ c ]) [ c ]).0 same, grind_qf only (is, same))
+
+property-not_no : (k composed : Bool) (c : ℕ) → form k composed [ c ] ≡ [ c ] → quick_property k composed c ≢ No
+unfolding quick_property
+property-not_no k composed c is =
+    let same : text_eq (form k composed [ c ]) [ c ] ≡ true = (text_eq-eq (form k composed [ c ]) [ c ]).1 is in
+    λ it. grind_qf only (it, same)
+
+each-map : {P Q : ℕ → Type 0} (text : List ℕ) → ((c : ℕ) → P c → Q c) → Each P text → Each Q text
+each-map [] _ _ = tt
+each-map (c ∷ text) with (first, rest) = (with c first, each-map text with rest)
+
+mod _ (k : Bool) (facts : Facts k) where
+  by_itself : (c : ℕ) → order (decompose k [ c ]) ≡ decomposition k c
+  unfolding decompose
+  by_itself c = ap order (append-nil (decomposition k c)) ∙ order_is (decomposition k c) (facts.ordered c)
+
+  yes-atoms : (text : List ℕ) → Each (λ c. quick_property k false c ≡ Yes) text → AreAtoms k text
+  yes-atoms [] _ = tt
+  yes-atoms (c ∷ text) (is, rest) =
+      (sym (decomposed_is k [ c ] ∙ by_itself c) ∙ (property-yes k false c is).0, yes-atoms text rest)
+
+  yes-yes : (text : List ℕ) → Each (λ c. quick_property k true c ≡ Yes) text → AreYes k text
+  yes-yes [] _ = tt
+  yes-yes (c ∷ text) (is, rest) =
+      let it = property-yes k true c is in
+      ((ap compose (sym (by_itself c)) ∙ sym (composed_is k [ c ]) ∙ it.0, it.1), yes-yes text rest)
+
+  atoms-each : (text : List ℕ) → AreAtoms k text → Each (λ c. quick_property k false c ≢ No) text
+  atoms-each [] _ = tt
+  atoms-each (c ∷ text) (atom, rest) =
+      (property-not_no k false c (decomposed_is k [ c ] ∙ by_itself c ∙ atom), atoms-each text rest)
+
+  whole-each : (text : List ℕ) → AreWhole k text → Each (λ c. quick_property k true c ≢ No) text
+  whole-each [] _ = tt
+  whole-each (c ∷ text) (whole, rest) =
+      (property-not_no k true c (composed_is k [ c ] ∙ ap compose (by_itself c) ∙ whole), whole-each text rest)
+
+  fits_first : (text : List ℕ) → FitsLast 0 text
+  fits_first [] = tt
+  fits_first (c ∷ _) = grind_qf
+
+  -- What is in a form is ordered, and each of its characters is in that form by itself.
+  pub quick-yes : (composed : Bool) (text : List ℕ) → quick_check k composed text ≡ Yes → form k composed text ≡ text
+  unfolding quick_check
+  quick-yes false text is =
+      let (_, _, sorted, each) = check-yes k false text 0 Yes is in
+      decomposed_is k text ∙ ap order (decompose_is k text (yes-atoms text each)) ∙ order_is text sorted
+  quick-yes true text is =
+      let (_, _, sorted, each) = check-yes k true text 0 Yes is in
+      composed_is k text ∙ yes-composed k facts text sorted (yes-yes text each)
+
+  pub quick-no : (composed : Bool) (text : List ℕ) → quick_check k composed text ≡ No → form k composed text ≢ text
+  unfolding quick_check
+  quick-no false text is same =
+      let form_is : order (decompose k text) ≡ text = sym (decomposed_is k text) ∙ same in
+      check-not_no k false text 0 Yes (fits_first text)
+        (subst IsOrdered form_is (order-ordered (decompose k text)))
+        (atoms-each text (subst (AreAtoms k) form_is (order-atoms k (decompose k text) (decompose-atoms k facts text))))
+        (λ it. cc only it) is
+  quick-no true text is same =
+      let form_is : compose (order (decompose k text)) ≡ text = sym (composed_is k text) ∙ same in
+      check-not_no k true text 0 Yes (fits_first text)
+        (subst IsOrdered form_is
+          (compose-ordered (order (decompose k text)) facts.starters (order-ordered (decompose k text))))
+        (whole-each text
+          (subst (AreWhole k) form_is
+            (compose-whole k facts (order (decompose k text))
+              (order-atoms k (decompose k text) (decompose-atoms k facts text)))))
+        (λ it. cc only it) is

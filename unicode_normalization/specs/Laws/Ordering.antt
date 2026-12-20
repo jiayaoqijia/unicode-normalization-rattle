@@ -1,0 +1,178 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Canonical ordering: its result has no reorderable pair, and marks of different classes may change places before it.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use ccc, is_reorderable, order, put
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Texts without a reorderable pair
+
+abbrev pub Fits : ℕ → List ℕ → Type 0
+Fits _ [] = Unit {0}
+Fits c (d ∷ _) = is_reorderable c d ≡ false
+
+abbrev pub IsOrdered : List ℕ → Type 0
+IsOrdered [] = Unit {0}
+IsOrdered (c ∷ text) = Fits c text × IsOrdered text
+
+pub put_fits : (c : ℕ) (text : List ℕ) → Fits c text → put c text ≡ c ∷ text
+unfolding put
+put_fits _ [] _ = refl
+put_fits c (d ∷ text) fits = rw fits refl
+
+pub reorderable_means : (c d : ℕ) → is_reorderable c d ≡ true → (0 < ccc d) × (ccc d < ccc c)
+unfolding is_reorderable
+reorderable_means c d is = (grind, grind)
+
+pub means_reorderable : (c d : ℕ) → 0 < ccc d → ccc d < ccc c → is_reorderable c d ≡ true
+unfolding is_reorderable
+means_reorderable c d some_d less = grind
+
+-- After a step over `d`, the mark that moved isn't reorderable with it any more.
+pub after_step : (c d : ℕ) → is_reorderable c d ≡ true → is_reorderable d c ≡ false
+unfolding is_reorderable
+after_step c d is = grind
+
+pub fits_put : (d c : ℕ) (text : List ℕ) → Fits d text → is_reorderable d c ≡ false → Fits d (put c text)
+unfolding put
+fits_put _ _ [] _ is = is
+fits_put d c (e ∷ text) fits is = go (is_reorderable c e)
+  where
+    go : (b : Bool) → Fits d (cond b (e ∷ put c text) (c ∷ e ∷ text))
+    go true = fits
+    go false = is
+
+pub put-ordered : (c : ℕ) (text : List ℕ) → IsOrdered text → IsOrdered (put c text)
+unfolding put
+put-ordered _ [] _ = (tt, tt)
+put-ordered c (d ∷ text) (fits, rest) = go (is_reorderable c d) refl (put-ordered c text rest)
+  where
+    go : (b : Bool) → is_reorderable c d ≡ b → IsOrdered (put c text) →
+        IsOrdered (cond b (d ∷ put c text) (c ∷ d ∷ text))
+    go true is later = (fits_put d c text fits (after_step c d is), later)
+    go false is _ = (is, (fits, rest))
+
+pub order-ordered : (text : List ℕ) → IsOrdered (order text)
+unfolding order
+order-ordered [] = tt
+order-ordered (c ∷ text) = put-ordered c (order text) (order-ordered text)
+
+pub order_is : (text : List ℕ) → IsOrdered text → order text ≡ text
+unfolding order
+order_is [] _ = refl
+order_is (c ∷ text) (fits, rest) = ap (put c) (order_is text rest) ∙ put_fits c text fits
+
+pub order-order : (text : List ℕ) → order (order text) ≡ order text
+order-order text = order_is (order text) (order-ordered text)
+
+-- ---- Putting a text before an ordered one
+
+unfoldable pub puts : List ℕ → List ℕ → List ℕ
+puts [] text = text
+puts (c ∷ before) text = put c (puts before text)
+
+pub puts-append : (a b text : List ℕ) → puts (a ++ b) text ≡ puts a (puts b text)
+unfolding puts
+puts-append [] _ _ = refl
+puts-append (c ∷ a) b text = ap (put c) (puts-append a b text)
+
+pub order-append : (a b : List ℕ) → order (a ++ b) ≡ puts a (order b)
+unfolding order puts
+order-append [] _ = refl
+order-append (c ∷ a) b = ap (put c) (order-append a b)
+
+pub order-order_right : (a b : List ℕ) → order (a ++ order b) ≡ order (a ++ b)
+order-order_right a b = order-append a (order b) ∙ ap (puts a) (order-order b) ∙ sym (order-append a b)
+
+-- ---- Two marks of different classes
+
+pub exchange : (a b : ℕ) (text : List ℕ) → 0 < ccc a → 0 < ccc b → ccc a ≢ ccc b →
+    put a (put b text) ≡ put b (put a text)
+unfolding put is_reorderable
+exchange a b [] some_a some_b differ = grind_qf
+exchange a b (d ∷ text) some_a some_b differ =
+    let later = exchange a b text some_a some_b differ in
+    grind_qf
+
+-- ---- Ordered parts
+
+pub ordered_left : (a b : List ℕ) → IsOrdered (a ++ b) → IsOrdered a
+ordered_left [] _ _ = tt
+ordered_left (c ∷ []) _ _ = (tt, tt)
+ordered_left (c ∷ d ∷ a) b (fits, rest) = (fits, ordered_left (d ∷ a) b rest)
+
+pub ordered_right : (a b : List ℕ) → IsOrdered (a ++ b) → IsOrdered b
+ordered_right [] _ whole = whole
+ordered_right (_ ∷ a) b (_, rest) = ordered_right a b rest
+
+pub ordered_pair : (a : List ℕ) (c d : ℕ) (b : List ℕ) → IsOrdered (a ++ c ∷ d ∷ b) → is_reorderable c d ≡ false
+ordered_pair a c d b whole = (ordered_right a (c ∷ d ∷ b) whole).0
+
+-- A starter is never reorderable with the character before it.
+pub before_starter : (c d : ℕ) → ccc d ≡ 0 → is_reorderable c d ≡ false
+unfolding is_reorderable
+before_starter c d zero = grind_qf
+
+pub after_starter : (c d : ℕ) → ccc c ≡ 0 → is_reorderable c d ≡ false
+unfolding is_reorderable
+after_starter c d zero = grind
+
+pub ordered_join : (a : List ℕ) (d : ℕ) (b : List ℕ) → ccc d ≡ 0 → IsOrdered a → IsOrdered (d ∷ b) →
+    IsOrdered (a ++ d ∷ b)
+ordered_join [] _ _ _ _ second = second
+ordered_join (c ∷ []) d b zero _ second = (before_starter c d zero, second)
+ordered_join (c ∷ e ∷ a) d b zero (fits, rest) second = (fits, ordered_join (e ∷ a) d b zero rest second)
+
+-- ---- Nothing moves past a starter
+
+put_before : (c : ℕ) (a : List ℕ) (d : ℕ) (b : List ℕ) → ccc d ≡ 0 → put c (a ++ d ∷ b) ≡ put c a ++ d ∷ b
+unfolding put
+put_before c [] d b zero = rw (before_starter c d zero) refl
+put_before c (e ∷ a) d b zero = go (is_reorderable c e) (put_before c a d b zero)
+  where
+    go : (swaps : Bool) → put c (a ++ d ∷ b) ≡ put c a ++ d ∷ b →
+        cond swaps (e ∷ put c (a ++ d ∷ b)) (c ∷ e ∷ (a ++ d ∷ b)) ≡ cond swaps (e ∷ put c a) (c ∷ e ∷ a) ++ d ∷ b
+    go true later = ap (λ it. e ∷ it) later
+    go false _ = refl
+
+pub starter_stays : (d : ℕ) (b : List ℕ) → ccc d ≡ 0 → put d b ≡ d ∷ b
+starter_stays d [] _ = put_fits d [] tt
+starter_stays d (e ∷ b) zero = put_fits d (e ∷ b) (after_starter d e zero)
+
+pub order-split : (a : List ℕ) (d : ℕ) (b : List ℕ) → ccc d ≡ 0 → order (a ++ d ∷ b) ≡ order a ++ order (d ∷ b)
+unfolding order
+order-split [] _ _ _ = refl
+order-split (c ∷ a) d b zero =
+    ap (put c) (order-split a d b zero ∙ ap (λ it. order a ++ it) (starter_stays d (order b) zero))
+    ∙ put_before c (order a) d (order b) zero
+    ∙ ap (λ it. put c (order a) ++ it) (sym (starter_stays d (order b) zero))
+
+-- ---- Ordering the first part first
+
+puts-put : (c : ℕ) (a text : List ℕ) → puts (put c a) text ≡ put c (puts a text)
+unfolding puts put
+puts-put _ [] _ = refl
+puts-put c (d ∷ a) text = go (is_reorderable c d) refl (puts-put c a text)
+  where
+    go : (b : Bool) → is_reorderable c d ≡ b → puts (put c a) text ≡ put c (puts a text) →
+        puts (cond b (d ∷ put c a) (c ∷ d ∷ a)) text ≡ put c (put d (puts a text))
+    go false _ _ = refl
+    go true is later =
+        let found = reorderable_means c d is in
+        let some_d : 0 < ccc d = found.0 in
+        let less : ccc d < ccc c = found.1 in
+        ap (put d) later ∙ exchange d c (puts a text) some_d (grind only (some_d, less)) (grind only less)
+
+puts-order : (a text : List ℕ) → puts (order a) text ≡ puts a text
+unfolding puts order
+puts-order [] _ = refl
+puts-order (c ∷ a) text = puts-put c (order a) text ∙ ap (put c) (puts-order a text)
+
+pub order-order_left : (a b : List ℕ) → order (order a ++ b) ≡ order (a ++ b)
+order-order_left a b = order-append (order a) b ∙ puts-order a (order b) ∙ sym (order-append a b)

@@ -1,0 +1,389 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The steps of the iterators, and what a whole run of one gives.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Drains, Steps, Yields, YieldsThen
+from Rattle.core.specs.Traits.Iterator.Drained use then_more
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining, endless
+from Rattle.core.specs.Traits.Iterator.Remaining use yields_shrink
+from Rattle.unicode_normalization.specs use ccc, compose, compose_after, decompose, decomposition, form, nfc, nfd, nfkc, nfkd, is_second, order, starts_with_second
+from Rattle.unicode_normalization.specs.Iterating use
+    Normalizes, Progress, Reading, Reads, Takes, at_most, optional, started
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.specs.Laws.Composing use after_length
+from Rattle.unicode_normalization.specs.Laws.Lengths use form_grows, order-length
+from Rattle.unicode_normalization.specs.Laws.Ordering use order_is, starter_stays
+from Rattle.unicode_normalization.specs.Laws.Quick use composed_is, decomposed_is
+from Rattle.unicode_normalization.specs.Laws.Splitting use composed_split, decomposed_split
+from Rattle.unicode_normalization.specs.Laws.Tables use facts
+from Rattle.unicode_normalization.specs.Rows use is_kept, joins, starts_with_mark
+from native.Bool use eqb
+from native.List use length, length-append, lengths
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Whether a character belongs to the segment before it.
+abbrev pub goes_on : (compatibly composed : Bool) → ℕ → Bool
+goes_on k true d = joins k d
+goes_on k false d = starts_with_mark (decomposition k d)
+
+-- The source has ended, or the next character begins another segment.
+abbrev pub AtBoundary : {S : Type 0} → (compatibly composed : Bool) → Reading S → Type 0
+AtBoundary k composed it =
+    ((it.has_ended ≡ true) × (it.unread ≡ none))
+      ⊎ ((d : ℕ) × (it.unread ≡ some d) × (goes_on k composed d ≡ false))
+
+mod _ {ℓ} {S : Type 0} (steps : Steps {ℓ} S ℕ) where
+  -- One character was read, or the end.
+  abbrev pub Reaches : (before : Reading S) → Option ℕ → (after : Reading S) → Type ℓ
+  Reaches before item after =
+      Takes steps before (optional item) after × Lift {0, ℓ} ((after.unread ≡ none) × (item ≡ none → after.has_ended ≡ true))
+
+  -- The rest of a segment was read, and `units` is what the segment decomposes to.
+  abbrev pub Gathers :
+      (compatibly composed : Bool) (c : ℕ) (before : Reading S) (units : List ℕ) (after : Reading S) → Type ℓ
+  Gathers k composed c before units after =
+      (taken : List ℕ) × Takes steps before taken after
+        × Lift {0, ℓ} ((units ≡ decompose k (c ∷ taken)) × AtBoundary k composed after)
+
+  -- The rest of a segment was read, and the iterator gives the first character of its form, and holds the others.
+  abbrev pub Segments : (composed : Bool) (c : ℕ) → (before : Progress S) → Option ℕ → (after : Progress S) → Type ℓ
+  Segments composed c before item after =
+      (taken : List ℕ) × Takes steps before.reading taken after.reading
+        × Lift {0, ℓ}
+          ((after.compatible ≡ before.compatible)
+            × (form before.compatible composed (c ∷ taken) ≡ optional item ++ after.ready) × (item ≢ none)
+            × AtBoundary before.compatible composed after.reading)
+
+  -- ---- Readings one after the other
+
+  pub yields-append : (before : S) (x : List ℕ) (next : S) (y : List ℕ) (after : S) → Yields steps before x next →
+      Yields steps next y after → Yields steps before (x ++ y) after
+  yields-append _ [] _ y after same later = subst (λ it. Yields steps it y after) (sym same.lower) later
+  yields-append _ (_ ∷ x) next y after (second, step, rest) later =
+      (second, step, yields-append second x next y after rest later)
+
+  pub takes-append : (a : Reading S) (x : List ℕ) (b : Reading S) (y : List ℕ) (c : Reading S) →
+      Takes steps a x b → Takes steps b y c → Takes steps a (x ++ y) c
+  takes-append a x b y c (given_x, reads_x, is_x) (given_y, reads_y, is_y) =
+      (given_x ++ given_y, go a.has_ended b.has_ended c.has_ended reads_x reads_y,
+      record {
+        lower =
+          sym (append_assoc (optional a.unread) given_x given_y)
+          ∙ ap (λ it. it ++ given_y) is_x.lower
+          ∙ append_assoc x (optional b.unread) given_y
+          ∙ ap (λ it. x ++ it) is_y.lower
+          ∙ sym (append_assoc x y (optional c.unread));
+      })
+    where
+      by_flags : Bool → Bool → S → List ℕ → S → Type ℓ
+      by_flags first last source given after =
+          Reads steps (record { source = source; has_ended = first; unread = none }) given
+            (record { source = after; has_ended = last; unread = none })
+      go : (e1 e2 e3 : Bool) → by_flags e1 e2 a.source given_x b.source → by_flags e2 e3 b.source given_y c.source →
+          by_flags e1 e3 a.source (given_x ++ given_y) c.source
+      go false false false first second = yields-append a.source given_x b.source given_y c.source first second
+      go false false true first (next, second, end) =
+          (next, yields-append a.source given_x b.source given_y next first second, end)
+      go false true true (next, first, end) second =
+          (next, subst (λ it. Yields steps a.source it next) (sym (ap (λ it. given_x ++ it) second.lower.1 ∙ append-nil given_x)) first,
+          subst (λ it. steps next none it) second.lower.0 end)
+      go true true true first second =
+          record {
+            lower =
+              (first.lower.0 ∙ second.lower.0,
+              ap (λ it. it ++ given_y) first.lower.1 ∙ second.lower.1);
+          }
+      go false true false _ second = absurd second.lower
+      go true false _ first _ = absurd first.lower
+      go true true false _ second = absurd second.lower
+
+  pub takes-nothing : (a : Reading S) → Takes steps a [] a
+  takes-nothing a = go a.source a.has_ended a.unread
+    where
+      go : (source : S) (e : Bool) (u : Option ℕ) →
+          Takes steps (record { source = source; has_ended = e; unread = u }) []
+            (record { source = source; has_ended = e; unread = u })
+      go source false u = ([], record { lower = refl }, record { lower = append-nil (optional u) })
+      go source true u = ([], record { lower = (refl, refl) }, record { lower = append-nil (optional u) })
+
+  -- One call of the source's `next`.
+  pub reaches-next : (source : S) (item : Option ℕ) (after : S) (e : Bool) → steps source item after →
+      (item ≡ none → e ≡ true) → (item ≢ none → e ≡ false) →
+      Reaches (record { source = source; has_ended = false; unread = none }) item
+        (record { source = after; has_ended = e; unread = none })
+  reaches-next source none after e step ended _ =
+      subst
+        (λ e. Reaches (record { source = source; has_ended = false; unread = none }) none
+          (record { source = after; has_ended = e; unread = none }))
+        (sym (ended refl))
+        (([], (source, record { lower = refl }, step), record { lower = refl }), record { lower = (refl, λ _. refl) })
+  reaches-next source (some x) after e step _ goes_on =
+      subst
+        (λ e. Reaches (record { source = source; has_ended = false; unread = none }) (some x)
+          (record { source = after; has_ended = e; unread = none }))
+        (sym (goes_on λ isn't. absurd (cc only isn't)))
+        (([ x ], (after, step, record { lower = refl }), record { lower = refl }),
+        record { lower = (refl, λ isn't. absurd (cc only isn't)) })
+
+  -- A character that was read and put back.
+  pub takes-back : (a b : Reading S) (n : Option ℕ) → Reaches a n b →
+      Takes steps a [] (record { source = b.source; has_ended = b.has_ended; unread = n })
+  takes-back a b n ((given, reads, is), after) =
+      (given, reads, record { lower = is.lower ∙ ap (λ it. optional n ++ optional it) after.lower.0 ∙ append-nil (optional n) })
+
+  pub reaches-takes : (a b : Reading S) (n : Option ℕ) → Reaches a n b → Takes steps a (optional n) b
+  reaches-takes a b n it = it.0
+
+-- ---- The forms around a boundary
+
+mark_free : (d : ℕ) (rest : List ℕ) → starts_with_mark (d ∷ rest) ≡ false → ccc d ≡ 0
+unfolding starts_with_mark
+mark_free d rest is = grind only is
+
+second_free : (d : ℕ) (rest : List ℕ) → starts_with_second (d ∷ rest) ≡ false → is_second d ≡ false
+unfolding starts_with_second
+second_free d rest is = is
+
+pub decompose-one : (k : Bool) (c : ℕ) → decompose k [ c ] ≡ decomposition k c
+unfolding decompose
+decompose-one k c = append-nil (decomposition k c)
+
+kept_is : (k : Bool) (c : ℕ) → is_kept k c ≡ true → text_eq (compose (decomposition k c)) [ c ] ≡ true
+unfolding is_kept
+kept_is k c is = is
+
+joins_is : (k : Bool) (d : ℕ) →
+    joins k d ≡ starts_with_mark (decomposition k d) || starts_with_second (decomposition k d)
+unfolding joins
+joins_is k d = refl
+
+pub form-nothing : (k composed : Bool) → form k composed [] ≡ []
+unfolding form nfd nfkd nfc nfkc decompose order compose
+form-nothing false false = refl
+form-nothing true false = refl
+form-nothing false true = refl
+form-nothing true true = refl
+
+-- The source has ended, or the next character begins a segment.
+pub at_boundary : {S : Type 0} (k composed : Bool) (x : List ℕ) (r : Reading S) → AtBoundary k composed r →
+    (text : List ℕ) → (r.has_ended ≡ true → text ≡ []) →
+    form k composed (x ++ (optional r.unread ++ text)) ≡ form k composed x ++ form k composed (optional r.unread ++ text)
+at_boundary k composed x r (inl (ended, nothing)) text only =
+    let empty : text ≡ [] = only ended in
+    rw (nothing, empty)
+      (ap (form k composed) (append-nil x)
+      ∙ sym (ap (λ it. form k composed x ++ it) (form-nothing k composed) ∙ append-nil (form k composed x)))
+at_boundary k composed x r (inr (d, is, apart)) text _ =
+    rw is (go composed ((facts k).first d) apart)
+  where
+    go : (composed : Bool) → (d0 : ℕ) × (rest : List ℕ) × (decomposition k d ≡ d0 ∷ rest) →
+        goes_on k composed d ≡ false → form k composed (x ++ d ∷ text) ≡ form k composed x ++ form k composed (d ∷ text)
+    go false (d0, rest, first) apart =
+        let no_mark : starts_with_mark (d0 ∷ rest) ≡ false = sym (ap starts_with_mark first) ∙ apart in
+        let zero : ccc d0 ≡ 0 = mark_free d0 rest no_mark in
+        decomposed_is k (x ++ d ∷ text) ∙ decomposed_split k x d text d0 rest first zero
+        ∙ ap (λ it. it ++ order (decompose k (d ∷ text))) (sym (decomposed_is k x))
+        ∙ ap (λ it. form k false x ++ it) (sym (decomposed_is k (d ∷ text)))
+    go true (d0, rest, first) apart =
+        let both : starts_with_mark (d0 ∷ rest) || starts_with_second (d0 ∷ rest) ≡ false =
+          sym (ap (λ it. starts_with_mark it || starts_with_second it) first) ∙ sym (joins_is k d) ∙ apart in
+        let zero : ccc d0 ≡ 0 = mark_free d0 rest (grind_qf only both) in
+        let alone : is_second d0 ≡ false = second_free d0 rest (grind_qf only both) in
+        composed_is k (x ++ d ∷ text) ∙ composed_split k x d text d0 rest first zero alone
+        ∙ ap (λ it. it ++ compose (order (decompose k (d ∷ text)))) (sym (composed_is k x))
+        ∙ ap (λ it. form k true x ++ it) (sym (composed_is k (d ∷ text)))
+
+-- ---- One call of `next`
+
+-- A starter that is its own decomposition is its own decomposed form.
+pub fixed-form : (k : Bool) (c : ℕ) (text : List ℕ) → ccc c ≡ 0 → decomposition k c ≡ [ c ] →
+    form k false (c ∷ text) ≡ c ∷ form k false text
+unfolding decompose order
+fixed-form k c text zero alone =
+    decomposed_is k (c ∷ text) ∙ ap (λ it. order (it ++ decompose k text)) alone
+    ∙ starter_stays c (order (decompose k text)) zero ∙ ap (λ it. c ∷ it) (sym (decomposed_is k text))
+
+-- A character that is its own composed form, and is not followed by one that could compose with it.
+pub kept-form : (k : Bool) (c : ℕ) (n : Option ℕ) (text : List ℕ) → is_kept k c ≡ true →
+    (n ≡ none → text ≡ []) → ((d : ℕ) → n ≡ some d → joins k d ≡ false) →
+    form k true (c ∷ (optional n ++ text)) ≡ c ∷ form k true (optional n ++ text)
+kept-form k c n text kept ended apart =
+    let alone : form k true [ c ] ≡ [ c ] =
+      composed_is k [ c ] ∙ ap (λ it. compose (order it)) (decompose-one k c)
+      ∙ ap compose (order_is (decomposition k c) ((facts k).ordered c))
+      ∙ (text_eq-eq (compose (decomposition k c)) [ c ]).0 (kept_is k c kept) in
+    go n ended apart ∙ ap (λ it. it ++ form k true (optional n ++ text)) alone
+  where
+    go : (n : Option ℕ) → (n ≡ none → text ≡ []) → ((d : ℕ) → n ≡ some d → joins k d ≡ false) →
+        form k true ([ c ] ++ (optional n ++ text)) ≡ form k true [ c ] ++ form k true (optional n ++ text)
+    go none ended _ =
+        rw (ended refl)
+          (sym (ap (λ it. form k true [ c ] ++ it) (form-nothing k true) ∙ append-nil (form k true [ c ])))
+    go (some d) _ apart =
+        at_boundary k true [ c ] (record { source = tt; has_ended = false; unread = some d })
+          (inr (d, refl, apart d refl)) text (λ isn't. absurd (cc only isn't))
+
+one_item : (item : Option ℕ) → item ≢ none → length (optional item) ≡ 1
+one_item none isn't = absurd (isn't refl)
+one_item (some _) _ = refl
+
+compose-full : (c : ℕ) (text : List ℕ) → 0 < length (compose (c ∷ text))
+unfolding compose
+compose-full c text = go (eqb (ccc c) 0)
+  where
+    go : (b : Bool) → 0 < length (cond b (compose_after c [] text) (c ∷ compose text))
+    go true = after_length c [] text
+    go false = grind only (lengths)
+
+full_list : (y : List ℕ) → 0 < length y → (h : ℕ) × (t : List ℕ) × (y ≡ h ∷ t)
+full_list [] long = absurd (omega only long)
+full_list (h ∷ t) _ = (h, t, refl)
+
+-- The form of a text that isn't empty isn't empty.
+pub form-full : (k composed : Bool) (c : ℕ) (x : List ℕ) → 0 < length (form k composed (c ∷ x))
+form-full k composed c x = go composed ((facts k).first c)
+  where
+    go : (composed : Bool) → (d : ℕ) × (rest : List ℕ) × (decomposition k c ≡ d ∷ rest) →
+        0 < length (form k composed (c ∷ x))
+    go false (d, rest, first) =
+        let is : decompose k (c ∷ x) ≡ d ∷ (rest ++ decompose k x) = unfold decompose in ap (λ it. it ++ decompose k x) first in
+        let long : 0 < length (order (d ∷ (rest ++ decompose k x))) =
+          grind only (order-length (d ∷ (rest ++ decompose k x)), lengths) in
+        rw (decomposed_is k (c ∷ x), is) long
+    go true (d, rest, first) =
+        let is : decompose k (c ∷ x) ≡ d ∷ (rest ++ decompose k x) = unfold decompose in ap (λ it. it ++ decompose k x) first in
+        let long : 0 < length (order (d ∷ (rest ++ decompose k x))) =
+          grind only (order-length (d ∷ (rest ++ decompose k x)), lengths) in
+        let (h, t, cons) = full_list (order (d ∷ (rest ++ decompose k x))) long in
+        rw (composed_is k (c ∷ x), is, cons) (compose-full h t)
+
+mod _ {ℓ} {S : Type 0} (steps : Steps {ℓ} S ℕ) where
+  pub normalizes-end : (composed : Bool) (before after : Progress S) → before.ready ≡ [] → after.ready ≡ [] →
+      after.compatible ≡ before.compatible → Reaches steps before.reading none after.reading →
+      Normalizes steps composed before none after
+  normalizes-end composed before after empty still same (takes, facts) =
+      ([], takes,
+      record {
+        lower =
+          (same,
+          λ text _. rw (empty, still, facts.lower.0) refl,
+          λ _. (facts.lower.1 refl, facts.lower.0, still),
+          λ isn't. absurd (isn't refl));
+      })
+
+  pub normalizes-one : (composed : Bool) (before after : Progress S) (c : ℕ) → before.ready ≡ [] →
+      after.ready ≡ [] → after.compatible ≡ before.compatible → Takes steps before.reading [ c ] after.reading →
+      ((text : List ℕ) → (after.reading.has_ended ≡ true → text ≡ []) →
+        form before.compatible composed (c ∷ (optional after.reading.unread ++ text))
+          ≡ c ∷ form before.compatible composed (optional after.reading.unread ++ text)) →
+      Normalizes steps composed before (some c) after
+  normalizes-one composed before after c empty still same takes alone =
+      ([ c ], takes,
+      record {
+        lower =
+          (same,
+          λ text ended. rw (empty, still) (alone text ended),
+          λ isn't. absurd (cc only isn't),
+          λ _. omega only (ap length still, ap length empty));
+      })
+
+  pub normalizes-segment : (composed : Bool) (before middle after : Progress S) (c : ℕ) (item : Option ℕ) →
+      before.ready ≡ [] → middle.compatible ≡ before.compatible → Takes steps before.reading [ c ] middle.reading →
+      Segments steps composed c middle item after → Normalizes steps composed before item after
+  normalizes-segment composed before middle after c item empty same first (taken, rest, facts) =
+      let k = before.compatible in
+      let (same_k, result, some_item, boundary) = facts.lower in
+      let formed : form k composed (c ∷ taken) ≡ optional item ++ after.ready =
+        ap (λ it. form it composed (c ∷ taken)) (sym same) ∙ result in
+      (c ∷ taken, takes-append steps before.reading [ c ] middle.reading taken after.reading first rest,
+      record {
+        lower =
+          (same_k ∙ same,
+          λ text ended.
+            rw empty
+              (at_boundary k composed (c ∷ taken) after.reading (subst (λ it. AtBoundary it composed after.reading) same boundary)
+                text ended
+              ∙ ap (λ it. it ++ form k composed (optional after.reading.unread ++ text)) formed
+              ∙ append_assoc (optional item) after.ready (form k composed (optional after.reading.unread ++ text))),
+          λ isn't. absurd (some_item isn't),
+          λ _.
+            let size : length (optional item ++ after.ready) ≤ 18 * length (c ∷ taken) =
+              omega only (ap length formed, form_grows k composed (c ∷ taken)) in
+            let one : length (optional item) ≡ 1 = one_item item some_item in
+            omega only (size, one, length-append (optional item) after.ready, ap length empty));
+      })
+
+-- ---- The bound on what is left
+
+mod _ {ℓ} {S : Type 0} {steps : Steps {ℓ} S ℕ} (source : Remaining steps) where
+  -- The source gave these characters, so its own bound is less by as many.
+  many : (before : S) (given : List ℕ) (after : S) → Yields steps before given after →
+      source.at_most before < endless → source.at_most after + length given ≤ source.at_most before
+  many _ [] _ same _ = let it = same.lower in grind
+  many before (x ∷ given) after (next, step, rest) is_finite =
+      let first = source.shrinks before x next step is_finite in
+      let later = many next given after rest (omega only (first, is_finite)) in
+      grind only (first, later, lengths)
+
+  -- No more characters than this are left to read.
+  abbrev pub left : Reading S → ℕ
+  left it = length (optional it.unread) + cond it.has_ended 0 (source.at_most it.source)
+
+  pub takes-shrink : (a : Reading S) (x : List ℕ) (b : Reading S) → Takes steps a x b →
+      (a.has_ended ≡ false → source.at_most a.source < endless) →
+      (left b + length x ≤ left a) × (b.has_ended ≡ false → source.at_most b.source < endless)
+  takes-shrink a x b (given, reads, is) is_finite =
+      go a.has_ended b.has_ended refl refl reads
+    where
+      count : length (optional a.unread) + length given ≡ length x + length (optional b.unread)
+      count =
+          sym (length-append (optional a.unread) given) ∙ ap length is.lower ∙ length-append x (optional b.unread)
+      go : (b1 b2 : Bool) → a.has_ended ≡ b1 → b.has_ended ≡ b2 →
+          Reads steps (record { source = a.source; has_ended = b1; unread = none }) given
+            (record { source = b.source; has_ended = b2; unread = none }) →
+          (left b + length x ≤ left a) × (b.has_ended ≡ false → source.at_most b.source < endless)
+      go false false e1 e2 yields =
+          let fewer = many a.source given b.source yields (is_finite e1) in
+          rw (e1, e2) (omega only (fewer, count), λ _. omega only (fewer, is_finite e1))
+      go false true e1 e2 (next, yields, _) =
+          let fewer = many a.source given next yields (is_finite e1) in
+          rw (e1, e2) (omega only (fewer, count), λ isn't. absurd (cc only isn't))
+      go true true e1 e2 same =
+          let nothing : length given ≡ 0 = ap length same.lower.1 in
+          rw (e1, e2) (omega only (nothing, count), λ isn't. absurd (cc only isn't))
+      go true false _ _ wrong = absurd wrong.lower
+
+  step_shrinks : (composed : Bool) (before : Progress S) (x : ℕ) (after : Progress S) →
+      Normalizes steps composed before (some x) after → at_most source before < endless →
+      at_most source after < at_most source before
+  step_shrinks composed before x after (taken, takes, same) is_finite =
+      let less : length after.ready < length before.ready + 18 * length taken = same.lower.3 (λ it. cc only it) in
+      let fewer =
+        (takes-shrink before.reading taken after.reading takes λ isn't. omega only (rw isn't at is_finite)).0 in
+      omega only (less, fewer)
+
+  pub shrinking : (composed : Bool) → Remaining (Normalizes steps composed)
+  shrinking composed = record { at_most = at_most source; shrinks = step_shrinks composed }
+
+  -- An iterator of this crate that is finite reads from a finite source.
+  pub finite-source : (composed : Bool) (p : Progress S) → (shrinking composed).at_most p < endless →
+      p.reading.has_ended ≡ false → source.at_most p.reading.source < endless
+  unfolding shrinking
+  finite-source composed p fin e =
+      let f : length p.ready + 18 * (length (optional p.reading.unread) + source.at_most p.reading.source) < endless =
+        rw e at fin in
+      omega only f
+
+  -- An iterator of this crate made over a finite source is finite.
+  pub finite-start : (composed k : Bool) (x : S) → 18 * source.at_most x < endless →
+      (shrinking composed).at_most (started k x) < endless
+  unfolding shrinking
+  finite-start composed k x fin = omega only fin
+

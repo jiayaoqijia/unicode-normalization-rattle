@@ -1,0 +1,170 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Composing and then decomposing gives the ordered text back. So each form stays the same if it is made again.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, decompose, decomposition, is_blocked, is_second, order, put
+from Rattle.unicode_normalization.specs.Laws.Composing use Step, composes, starts, stays, step
+from Rattle.unicode_normalization.specs.Laws.Ordering use
+    IsOrdered, exchange, order-append, order-ordered, order_is, puts, puts-append
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Each character is its own decomposition.
+abbrev pub AreAtoms : (compatibly : Bool) → List ℕ → Type 0
+AreAtoms _ [] = Unit {0}
+AreAtoms k (c ∷ text) = (decomposition k c ≡ [ c ]) × AreAtoms k text
+
+-- Starters, and then only marks.
+abbrev pub are_marks : List ℕ → Bool
+are_marks [] = true
+are_marks (c ∷ text) = not (eqb (ccc c) 0) && are_marks text
+
+abbrev pub marks_last : List ℕ → Bool
+marks_last [] = true
+marks_last (c ∷ text) = cond (eqb (ccc c) 0) (marks_last text) (are_marks text)
+
+-- What the laws need to know of the data. `Tables.antt` has the proof.
+pub record Facts (k : Bool) : Type 0 where
+  pub first : (c : ℕ) → (d : ℕ) × (rest : List ℕ) × (decomposition k c ≡ d ∷ rest)
+  pub atoms : (c : ℕ) → AreAtoms k (decomposition k c)
+  pub ordered : (c : ℕ) → IsOrdered (decomposition k c)
+  pub splits : (a b p : ℕ) → composite a b ≡ some p → decomposition k p ≡ decomposition k a ++ decomposition k b
+  pub starters : (a b p : ℕ) → composite a b ≡ some p → ccc p ≡ 0
+  pub short : (c : ℕ) → length (decomposition k c) ≤ 18
+  -- A character that stays the same in the composed form is a mark or starts with a starter, or could be a second one.
+  pub shape : (c d : ℕ) (rest : List ℕ) → decomposition k c ≡ d ∷ rest → compose (decomposition k c) ≡ [ c ] →
+      is_second d ≡ false →
+      ((ccc d ≡ 0) × (marks_last rest ≡ true)) ⊎ ((0 < ccc c) × (decomposition k c ≡ [ c ]))
+
+pub atoms-append : (k : Bool) (a b : List ℕ) → AreAtoms k a → AreAtoms k b → AreAtoms k (a ++ b)
+atoms-append _ [] _ _ second = second
+atoms-append k (c ∷ a) b (first, more) second = (first, atoms-append k a b more second)
+
+pub put-atoms : (k : Bool) (c : ℕ) (text : List ℕ) → decomposition k c ≡ [ c ] → AreAtoms k text →
+    AreAtoms k (put c text)
+unfolding put
+put-atoms _ _ [] is _ = (is, tt)
+put-atoms k c (d ∷ text) is (first, rest) = go _ (put-atoms k c text is rest)
+  where
+    go : (b : Bool) → AreAtoms k (put c text) → AreAtoms k (cond b (d ∷ put c text) (c ∷ d ∷ text))
+    go true later = (first, later)
+    go false _ = (is, (first, rest))
+
+pub order-atoms : (k : Bool) (text : List ℕ) → AreAtoms k text → AreAtoms k (order text)
+unfolding order
+order-atoms _ [] _ = tt
+order-atoms k (c ∷ text) (is, rest) = put-atoms k c (order text) is (order-atoms k text rest)
+
+pub decompose-append : (k : Bool) (a b : List ℕ) → decompose k (a ++ b) ≡ decompose k a ++ decompose k b
+unfolding decompose
+decompose-append _ [] _ = refl
+decompose-append k (c ∷ a) b =
+    ap (λ it. decomposition k c ++ it) (decompose-append k a b)
+    ∙ sym (append_assoc (decomposition k c) (decompose k a) (decompose k b))
+
+pub decompose_is : (k : Bool) (text : List ℕ) → AreAtoms k text → decompose k text ≡ text
+unfolding decompose
+decompose_is _ [] _ = refl
+decompose_is k (c ∷ text) (is, rest) = rw (is, decompose_is k text rest) refl
+
+-- A mark that is not blocked may go before all that is between.
+pub move_back : (between : List ℕ) (c : ℕ) (text : List ℕ) → is_blocked between c ≡ false →
+    puts between (put c text) ≡ put c (puts between text)
+unfolding is_blocked puts
+move_back [] _ _ _ = refl
+move_back (b ∷ between) c text free =
+    let others : is_blocked between c ≡ false = grind_qf only free in
+    let some_b : 0 < ccc b = grind only free in
+    let less : ccc b < ccc c = grind only free in
+      ap (put b) (move_back between c text others)
+      ∙ exchange b c (puts between text) some_b (grind only (some_b, less)) (grind only less)
+
+-- The same, for texts that are put in order later.
+moves : (a between : List ℕ) (c : ℕ) (text : List ℕ) → is_blocked between c ≡ false →
+    order ((a ++ [ c ]) ++ (between ++ text)) ≡ order (a ++ (between ++ c ∷ text))
+unfolding order puts
+moves a between c text free =
+    order-append (a ++ [ c ]) (between ++ text)
+    ∙ puts-append a [ c ] (order (between ++ text))
+    ∙ ap (λ it. puts a (put c it)) (order-append between text)
+    ∙ ap (puts a) (sym (move_back between c (order text) free) ∙ sym (order-append between (c ∷ text)))
+    ∙ sym (order-append a (between ++ c ∷ text))
+
+pub order_right : (a x y : List ℕ) → order x ≡ order y → order (a ++ x) ≡ order (a ++ y)
+order_right a x y same = order-append a x ∙ ap (puts a) same ∙ sym (order-append a y)
+
+mod _ (k : Bool) (facts : Facts k) where
+  pub decompose-atoms : (text : List ℕ) → AreAtoms k (decompose k text)
+  unfolding decompose
+  decompose-atoms [] = tt
+  decompose-atoms (c ∷ text) = atoms-append k (decomposition k c) (decompose k text) (facts.atoms c) (decompose-atoms text)
+
+  again_after : (l : ℕ) (between text : List ℕ) → AreAtoms k between → AreAtoms k text →
+      order (decompose k (compose_after l between text)) ≡ order (decomposition k l ++ (between ++ text))
+  unfolding compose_after decompose
+  again_after l between [] marks _ =
+      ap (λ it. order (decomposition k l ++ it)) (decompose_is k between marks ∙ sym (append-nil between))
+  again_after l between (c ∷ text) marks (is, rest) =
+      go (step l between c) (λ p. again_after p between text marks rest) (again_after c [] text tt rest)
+        (again_after l (between ++ [ c ]) text (atoms-append k between [ c ] marks (is, tt)) rest)
+    where
+      go : Step l between c →
+          ((p : ℕ) →
+            order (decompose k (compose_after p between text)) ≡ order (decomposition k p ++ (between ++ text))) →
+          order (decompose k (compose_after c [] text)) ≡ order (decomposition k c ++ text) →
+          order (decompose k (compose_after l (between ++ [ c ]) text))
+            ≡ order (decomposition k l ++ ((between ++ [ c ]) ++ text)) →
+          order (decompose k (compose_after l between (c ∷ text))) ≡ order (decomposition k l ++ (between ++ c ∷ text))
+      go (composes p free found next) with_p _ _ =
+          ap (λ it. order (decompose k it)) (next text) ∙ with_p p
+          ∙ ap (λ it. order (it ++ (between ++ text)))
+              (facts.splits l c p found ∙ ap (λ it. decomposition k l ++ it) is)
+          ∙ moves (decomposition k l) between c text free
+      go (starts _ _ next) _ with_c _ =
+          ap (λ it. order (decompose k it)) (next text)
+          ∙ ap (λ it. order (decomposition k l ++ it))
+              (decompose-append k between (compose_after c [] text)
+              ∙ ap (λ it. it ++ decompose k (compose_after c [] text)) (decompose_is k between marks))
+          ∙ order_right (decomposition k l) (between ++ decompose k (compose_after c [] text)) (between ++ c ∷ text)
+              (order_right between (decompose k (compose_after c [] text)) (c ∷ text)
+                (with_c ∙ ap (λ it. order (it ++ text)) is))
+      go (stays _ _ next) _ _ with_both =
+          ap (λ it. order (decompose k it)) (next text) ∙ with_both
+          ∙ ap (λ it. order (decomposition k l ++ it)) (append_assoc between [ c ] text)
+
+  -- Composing doesn't change which ordered text the decomposition has.
+  pub again : (text : List ℕ) → AreAtoms k text → order (decompose k (compose text)) ≡ order text
+  unfolding compose decompose order
+  again [] _ = refl
+  again (c ∷ text) (is, rest) = go (eqb (ccc c) 0) (again text rest)
+    where
+      go : (b : Bool) → order (decompose k (compose text)) ≡ order text →
+          order (decompose k (cond b (compose_after c [] text) (c ∷ compose text))) ≡ order (c ∷ text)
+      go true _ = again_after c [] text tt rest ∙ ap (λ it. order (it ++ text)) is
+      go false later =
+          ap (λ it. order (it ++ decompose k (compose text))) is
+          ∙ order_right [ c ] (decompose k (compose text)) text later
+
+  -- What the four forms do to each other's results.
+  pub decomposed : List ℕ → List ℕ
+  decomposed text = order (decompose k text)
+
+  pub decomposed-decomposed : (text : List ℕ) → decomposed (decomposed text) ≡ decomposed text
+  unfolding decomposed
+  decomposed-decomposed text =
+      ap order (decompose_is k (order (decompose k text)) (order-atoms k (decompose k text) (decompose-atoms text)))
+      ∙ order_is (order (decompose k text)) (order-ordered (decompose k text))
+
+  pub decomposed-composed : (text : List ℕ) → decomposed (compose (decomposed text)) ≡ decomposed text
+  unfolding decomposed
+  decomposed-composed text =
+      again (order (decompose k text)) (order-atoms k (decompose k text) (decompose-atoms text))
+      ∙ order_is (order (decompose k text)) (order-ordered (decompose k text))

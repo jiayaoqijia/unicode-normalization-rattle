@@ -1,0 +1,164 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The normalization forms, as UAX #15 and section 3.11 of the Unicode Standard define them. Each part names the
+-- definitions of the standard that it follows. A character is its number, and a text is the list of its characters.
+
+pub mod Calls
+pub mod Data
+pub mod Iterating
+pub mod Laws
+pub mod Rows
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.unicode_normalization.specs.Data use canonical, classes, compatible, compositions
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.types use Maybe, No, Yes, quick-IsNormalized as IsNormalized
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- The combining class (D104). Characters that are in no range have class 0 and are starters (D107).
+
+abbrev pub class_in : List (ℕ × ℕ × ℕ) → ℕ → ℕ
+class_in [] _ = 0
+class_in (range ∷ rest) c = cond (leb range.0 c && leb c range.1) range.2 (class_in rest c)
+
+unfoldable pub ccc : ℕ → ℕ
+ccc = class_in classes
+
+-- ---- The decomposition of a character (D65, D68, and section 3.12 for Hangul)
+
+unfoldable pub is_syllable : ℕ → Bool
+is_syllable c = leb 0xAC00 c && ltb c 0xD7A4
+
+unfoldable pub jamo : ℕ → List ℕ
+jamo c =
+    [ 0x1100 + (c - 0xAC00) / 588, 0x1161 + (c - 0xAC00) % 588 / 28 ]
+    ++ cond (eqb ((c - 0xAC00) % 28) 0) [] [ 0x11A7 + (c - 0xAC00) % 28 ]
+
+abbrev pub mapped : List (ℕ × List ℕ) → ℕ → (otherwise : List ℕ) → List ℕ
+mapped [] _ otherwise = otherwise
+mapped (entry ∷ rest) c otherwise = cond (eqb entry.0 c) entry.1 (mapped rest c otherwise)
+
+unfoldable pub decomposition : (compatibly : Bool) → ℕ → List ℕ
+decomposition false c = cond (is_syllable c) (jamo c) (mapped canonical c [ c ])
+decomposition true c = mapped compatible c (cond (is_syllable c) (jamo c) (mapped canonical c [ c ]))
+
+unfoldable pub decompose : (compatibly : Bool) → List ℕ → List ℕ
+decompose _ [] = []
+decompose compatibly (c ∷ text) = decomposition compatibly c ++ decompose compatibly text
+
+-- ---- Canonical ordering (D108, D109)
+
+unfoldable pub is_reorderable : ℕ → ℕ → Bool
+is_reorderable a b = ltb 0 (ccc b) && ltb (ccc b) (ccc a)
+
+-- Puts a character before a text, and exchanges it with the next one as long as the two are reorderable.
+unfoldable pub put : ℕ → List ℕ → List ℕ
+put c [] = [ c ]
+put c (d ∷ text) = cond (is_reorderable c d) (d ∷ put c text) (c ∷ d ∷ text)
+
+unfoldable pub order : List ℕ → List ℕ
+order [] = []
+order (c ∷ text) = put c (order text)
+
+-- ---- Canonical composition (D112 to D117, and section 3.12 for Hangul)
+
+unfoldable pub hangul_composite : ℕ → ℕ → Option ℕ
+hangul_composite a b =
+    cond (leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176)
+      (some (0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28)) (
+      cond (is_syllable a && eqb ((a - 0xAC00) % 28) 0 && ltb 0x11A7 b && ltb b 0x11C3)
+        (some (a + (b - 0x11A7)))
+        none)
+
+abbrev pub composite_in : List (ℕ × ℕ) → ℕ → Option ℕ
+composite_in [] _ = none
+composite_in (pair ∷ rest) a = cond (eqb pair.0 a) (some pair.1) (composite_in rest a)
+
+abbrev pub listed_composite : List (ℕ × List (ℕ × ℕ)) → ℕ → ℕ → Option ℕ
+listed_composite [] _ _ = none
+listed_composite (group ∷ rest) a b = cond (eqb group.0 b) (composite_in group.1 a) (listed_composite rest a b)
+
+-- The primary composite that is canonically equivalent to the two characters (D114).
+unfoldable pub composite : ℕ → ℕ → Option ℕ
+composite a b = elim (hangul_composite a b) [ some p ↦ some p | none ↦ listed_composite compositions a b ]
+
+-- Whether the characters between a starter and `c` block `c` from it (D115).
+unfoldable pub is_blocked : (between : List ℕ) → ℕ → Bool
+is_blocked [] _ = false
+is_blocked (b ∷ between) c = eqb (ccc b) 0 || leb (ccc c) (ccc b) || is_blocked between c
+
+-- The algorithm (D117) at some character. Before it are the last starter and what stayed after that.
+unfoldable pub compose_after : (starter : ℕ) (between : List ℕ) → List ℕ → List ℕ
+compose_after starter between [] = starter ∷ between
+compose_after starter between (c ∷ text) =
+    elim (cond (is_blocked between c) none (composite starter c)) [
+      some p ↦ compose_after p between text
+    | none ↦
+        cond (eqb (ccc c) 0) (starter ∷ between ++ compose_after c [] text) (compose_after starter (between ++ [ c ]) text)
+    ]
+
+unfoldable pub compose : List ℕ → List ℕ
+compose [] = []
+compose (c ∷ text) = cond (eqb (ccc c) 0) (compose_after c [] text) (c ∷ compose text)
+
+-- ---- The four forms (D118 to D121)
+
+unfoldable pub nfd : List ℕ → List ℕ
+nfd text = order (decompose false text)
+
+unfoldable pub nfkd : List ℕ → List ℕ
+nfkd text = order (decompose true text)
+
+unfoldable pub nfc : List ℕ → List ℕ
+nfc text = compose (nfd text)
+
+unfoldable pub nfkc : List ℕ → List ℕ
+nfkc text = compose (nfkd text)
+
+unfoldable pub form : (compatibly composed : Bool) → List ℕ → List ℕ
+form false false = nfd
+form true false = nfkd
+form false true = nfc
+form true true = nfkc
+
+-- ---- The quick check (UAX #15, section 9)
+
+abbrev pub has_second : List (ℕ × List (ℕ × ℕ)) → ℕ → Bool
+has_second [] _ = false
+has_second (group ∷ rest) b = eqb group.0 b || has_second rest b
+
+-- Whether the character is the second one of some composition: a vowel, a trailing consonant, or one from the list.
+unfoldable pub is_second : ℕ → Bool
+is_second b =
+    (leb 0x1161 b && ltb b 0x1176) || (ltb 0x11A7 b && ltb b 0x11C3) || has_second compositions b
+
+unfoldable pub starts_with_second : List ℕ → Bool
+starts_with_second [] = false
+starts_with_second (c ∷ _) = is_second c
+
+-- The property Quick_Check of a character. It is No if the character is not in the form by itself, and Maybe if what is
+-- before it may compose with it.
+unfoldable pub quick_property : (compatibly composed : Bool) → ℕ → IsNormalized
+quick_property compatibly composed c =
+    cond (text_eq (form compatibly composed [ c ]) [ c ])
+      (cond (composed && starts_with_second (decomposition compatibly c)) Maybe Yes)
+      No
+
+-- The check from some character on. `last` is the class of the character before it, and `result` is what holds so far.
+unfoldable pub check_from :
+    (compatibly composed : Bool) (last : ℕ) (result : IsNormalized) → List ℕ → IsNormalized
+check_from _ _ _ result [] = result
+check_from compatibly composed last result (c ∷ text) =
+    cond (ltb (ccc c) last && ltb 0 (ccc c)) No (
+      elim (quick_property compatibly composed c) [
+        Yes ↦ check_from compatibly composed (ccc c) result text
+      | No ↦ No
+      | Maybe ↦ check_from compatibly composed (ccc c) Maybe text
+      ])
+
+unfoldable pub quick_check : (compatibly composed : Bool) → List ℕ → IsNormalized
+quick_check compatibly composed = check_from compatibly composed 0 Yes

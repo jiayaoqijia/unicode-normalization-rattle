@@ -1,0 +1,352 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The iterators: reading the source, a segment at a time.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Forms ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator.Ending use IsFinite
+from Rattle.unicode_normalization.crate.needs use
+    forms-impl-Reader-I-gather-loop-self-init-goal, forms-impl-Reader-I-gather-loop-self-preserved-goal,
+    forms-impl-Reader-I-gather-loop-self-smaller-goal, forms-impl-Reader-I-gather-read-ends-goal,
+    forms-impl-Reader-I-gather-returns-then-not-goes_on-goal, forms-impl-Reader-I-read-returns-goal,
+    forms-impl-State-I-give-returns-clause-given-goal, forms-impl-State-I-segment-compose_all-requires-goal,
+    forms-impl-State-I-segment-returns-goal, forms-impl-Iterator-for-Decompositions-I-next-returns-then-is_fixed-goal,
+    forms-impl-Iterator-for-Decompositions-I-next-returns-goal,
+    forms-impl-Iterator-for-Recompositions-I-next-returns-then-not-is_changed-goal,
+    forms-impl-Iterator-for-Recompositions-I-next-returns-goal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Traits.Iterator use Steps
+from Rattle.unicode_normalization.specs use ccc, compose, decompose, decomposition, form, order
+from Rattle.unicode_normalization.specs.Iterating use Progress, Reading, Takes, optional
+from Rattle.unicode_normalization.specs.Laws.Ordering use IsOrdered, order-ordered
+from Rattle.unicode_normalization.specs.Laws.Quick use composed_is, decomposed_is
+from Rattle.unicode_normalization.specs.Laws.Recomposing use decompose-append
+from Rattle.unicode_normalization.specs.Laws.Walk use low-apart, low-plain, plain-kept
+from Rattle.unicode_normalization.specs.Rows use is_kept, joins, starts_with_mark
+from Rattle.unicode_normalization.specs.Laws.Steps use
+    AtBoundary, Reaches, decompose-one, fixed-form, form-full, goes_on, kept-form, normalizes-one,
+    normalizes-segment, left, reaches-next, reaches-takes, takes-append, takes-back, takes-nothing, takes-shrink
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, false, not, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub forms-impl-Reader-I-read-returns {𝓁} : forms-impl-Reader-I-read-returns-goal {𝓁}
+forms-impl-Reader-I-read-returns g known =
+    let fields = known.fields_of-self in
+    let item = known.next-item.result in
+    let e = known.if-is_none.self-has_ended in
+    let ended : item ≡ none → e ≡ true =
+      λ isn't. elim known.if-is_none.branch [
+        inl way ↦ way.self-has_ended-is
+      | inr way ↦
+          let empty : known.is_none.result ≡ true = grind_qf only (known.is_none.ensures.value, isn't) in
+          absurd (cc only (empty, way.if-is_none.is))
+      ] in
+    let goes : item ≢ none → e ≡ false =
+      λ some_item. elim known.if-is_none.branch [
+        inl way ↦
+          let empty : item ≡ none = grind_qf only (known.is_none.ensures.value, way.if-is_none.is) in
+          absurd (some_item empty)
+      | inr way ↦ way.self-has_ended-is ∙ known.if-has_ended.is
+      ] in
+    let step :
+        Reaches g.I-Iterator.next_gives (record { source = fields.source; has_ended = false; unread = none }) item
+          (record { source = known.borrow-next.new; has_ended = e; unread = none })
+      = reaches-next g.I-Iterator.next_gives fields.source item known.borrow-next.new e known.next-item.ensures.value ended
+          goes in
+    rw (known.fields_of-self.is, known.end-self, known.in-None.is, known.if-has_ended.is) step
+
+pub forms-impl-Reader-I-gather-loop-self-init {𝓁} : forms-impl-Reader-I-gather-loop-self-init-goal {𝓁}
+forms-impl-Reader-I-gather-loop-self-init g known =
+    let t = known.args.table in
+    let c = known.args.c in
+    ([], takes-nothing g.I-Iterator.next_gives known.args.self.old,
+    known.decompose_into.ensures.value ∙ ap (λ it. it ++ decomposition t c) known.clear.ensures.empties
+    ∙ sym (decompose-one t c),
+    λ finite. finite)
+
+pub forms-impl-Reader-I-gather-read-ends {𝓁} : forms-impl-Reader-I-gather-read-ends-goal {𝓁}
+forms-impl-Reader-I-gather-read-ends g known ends = (known.loop-self.invariant.3 ends.0, ends.1)
+
+pub forms-impl-Reader-I-gather-loop-self-preserved {𝓁} : forms-impl-Reader-I-gather-loop-self-preserved-goal {𝓁}
+forms-impl-Reader-I-gather-loop-self-preserved g known =
+    let steps = g.I-Iterator.next_gives in
+    let t = known.args.table in
+    let c = known.args.c in
+    let (taken, takes, units, finite) = known.loop-self.invariant in
+    let next = known.in-Some.field-0 in
+    let reached : Reaches steps known.loop-self.self (some next) known.borrow-read.new =
+      subst (λ it. Reaches steps known.loop-self.self it known.borrow-read.new) known.in-Some.is known.read.ensures.value in
+    let one = reaches-takes steps known.loop-self.self known.borrow-read.new (some next) reached in
+    (taken ++ [ next ], takes-append steps known.args.self.old taken known.loop-self.self [ next ] known.borrow-read.new takes one,
+    known.decompose_into-in-Some.ensures.value ∙ ap (λ it. it ++ decomposition t next) units
+    ∙ ap (λ it. decompose t (c ∷ taken) ++ it) (sym (decompose-one t next)) ∙ sym (decompose-append t (c ∷ taken) [ next ]),
+    λ start alive. (takes-shrink g.I-Iterator.remaining known.loop-self.self [ next ] known.borrow-read.new one (finite start)).1 alive)
+
+pub forms-impl-Reader-I-gather-loop-self-smaller {𝓁} : forms-impl-Reader-I-gather-loop-self-smaller-goal {𝓁}
+forms-impl-Reader-I-gather-loop-self-smaller g known ends =
+    let steps = g.I-Iterator.next_gives in
+    let next = known.in-Some.field-0 in
+    let reached : Reaches steps known.loop-self.self (some next) known.borrow-read.new =
+      subst (λ it. Reaches steps known.loop-self.self it known.borrow-read.new) known.in-Some.is known.read.ensures.value in
+    let one = reaches-takes steps known.loop-self.self known.borrow-read.new (some next) reached in
+    let fewer =
+      (takes-shrink g.I-Iterator.remaining known.loop-self.self [ next ] known.borrow-read.new one
+        (known.loop-self.invariant.3 ends.0)).0 in
+    omega only fewer
+
+pub forms-impl-Reader-I-gather-returns-then-not-goes_on {𝓁} :
+    forms-impl-Reader-I-gather-returns-then-not-goes_on-goal {𝓁}
+forms-impl-Reader-I-gather-returns-then-not-goes_on g known =
+    let steps = g.I-Iterator.next_gives in
+    let t = known.args.table in
+    let fields = known.fields_of-self in
+    let (taken, takes, units, _) = known.loop-self.invariant in
+    let next = known.in-Some.field-0 in
+    let reached : Reaches steps known.loop-self.self (some next) known.borrow-read.new =
+      subst (λ it. Reaches steps known.loop-self.self it known.borrow-read.new) known.in-Some.is known.read.ensures.value in
+    let back = takes-back steps known.loop-self.self known.borrow-read.new (some next) reached in
+    let back_is :
+        Takes steps known.loop-self.self []
+          (record { source = fields.source; has_ended = fields.has_ended; unread = some next })
+      = subst (λ r. Takes steps known.loop-self.self [] (record { source = r.source; has_ended = r.has_ended; unread = some next }))
+          known.fields_of-self.is back in
+    let all =
+      subst
+        (λ x. Takes steps known.args.self.old x
+          (record { source = fields.source; has_ended = fields.has_ended; unread = some next }))
+        (append-nil taken)
+        (takes-append steps known.args.self.old taken known.loop-self.self []
+          (record { source = fields.source; has_ended = fields.has_ended; unread = some next }) takes back_is) in
+    let apart : goes_on t known.args.composed next ≡ false =
+      elim known.if-composed.branch [
+        inl way ↦
+          let no : joins t next ≡ false =
+            sym (ap (λ r. joins r.compatible r.c) known.row-row.ensures.value) ∙ sym way.joins-goes_on.ensures.value
+            ∙ sym way.goes_on-is ∙ known.if-not-goes_on.is in
+          subst (λ b. goes_on t b next ≡ false) (sym way.if-composed.is) no
+      | inr way ↦
+          let no : starts_with_mark (decomposition t next) ≡ false =
+            sym (ap (λ r. starts_with_mark (decomposition r.compatible r.c)) known.row-row.ensures.value)
+            ∙ sym way.starts_with_mark-goes_on.ensures.value ∙ sym way.goes_on-is ∙ known.if-not-goes_on.is in
+          subst (λ b. goes_on t b next ≡ false) (sym way.if-composed.is) no
+      ] in
+    rw known.end-self (taken, all, record { lower = (known.end-units ∙ units, inr (next, refl, apart)) })
+
+pub forms-impl-State-I-give-returns-clause-given {𝓁} : forms-impl-State-I-give-returns-clause-given-goal {𝓁}
+forms-impl-State-I-give-returns-clause-given g known =
+    let units = known.fields_of-self.units in
+    let at = known.fields_of-self.at in
+    elim known.if-at-len.branch [
+      inl way ↦
+        let found : get_elem? units at ≡ some way.fields_of-value.c =
+          cc only (way.deref-c.ensures.value, way.element-value.is, way.fields_of-value.is) in
+        rw (known.fields_of-self.is, known.end-self, way.self-at-is, way.value-is) (drop_next units at found)
+    | inr way ↦ rw (known.fields_of-self.is, known.end-self, way.self-at-is, way.value-is) refl
+    ]
+
+pub forms-impl-State-I-segment-compose_all-requires {𝓁} : forms-impl-State-I-segment-compose_all-requires-goal {𝓁}
+forms-impl-State-I-segment-compose_all-requires g known =
+    subst IsOrdered (sym known.order.ensures.value) (order-ordered known.borrow-gather.new)
+
+pub forms-impl-State-I-segment-returns {𝓁} : forms-impl-State-I-segment-returns-goal {𝓁}
+forms-impl-State-I-segment-returns g known =
+    let steps = g.I-Iterator.next_gives in
+    let t = known.fields_of-self.table in
+    let composed = known.args.composed in
+    let c = known.args.c in
+    let (taken, takes, facts) = known.gather.ensures.value in
+    let units = facts.lower.0 in
+    let boundary = facts.lower.1 in
+    let formed : known.if-composed.self-units ≡ form t composed (c ∷ taken) =
+      elim known.if-composed.branch [
+        inl way ↦
+          way.self-units-is ∙ way.compose_all.ensures.value ∙ ap compose (known.order.ensures.value ∙ ap order units)
+          ∙ sym (composed_is t (c ∷ taken)) ∙ ap (λ b. form t b (c ∷ taken)) (sym way.if-composed.is)
+      | inr way ↦
+          way.self-units-is ∙ known.order.ensures.value ∙ ap order units ∙ sym (decomposed_is t (c ∷ taken))
+          ∙ ap (λ b. form t b (c ∷ taken)) (sym way.if-composed.is)
+      ] in
+    let rest = known.give.ensures.rest in
+    let after = known.borrow-give.new in
+    let moved : Takes steps known.fields_of-self.reader taken after.reading =
+      subst (λ r. Takes steps known.fields_of-self.reader taken r) (sym rest.1) takes in
+    let gives : form t composed (c ∷ taken) ≡ optional known.give.result ++ after.ready =
+      sym formed ∙ known.give.ensures.given in
+    let full : known.give.result ≢ none =
+      λ isn't.
+        let empty : form t composed (c ∷ taken) ≡ [] = sym formed ∙ known.give.ensures.none isn't in
+        absurd (omega only (form-full t composed c taken, ap length empty)) in
+    let at_end : AtBoundary t composed after.reading = subst (λ r. AtBoundary t composed r) (sym rest.1) boundary in
+    rw (known.fields_of-self.is, known.end-self) (taken, moved, record { lower = (rest.0, gives, full, at_end) })
+
+-- ---- One call of `next`
+
+mod _ {ℓ} {S : Type 0} (steps : Steps {ℓ} S ℕ) where
+  -- One character was read, and then the next was read and put back.
+  two_reads : (r0 r1 r2 : Reading S) (c : ℕ) (n : Option ℕ) → Reaches steps r0 (some c) r1 → Reaches steps r1 n r2 →
+      Takes steps r0 [ c ] (record { source = r2.source; has_ended = r2.has_ended; unread = n })
+  two_reads r0 r1 r2 c n first second =
+      takes-append steps r0 [ c ] r1 [] (record { source = r2.source; has_ended = r2.has_ended; unread = n })
+        (reaches-takes steps r0 r1 (some c) first) (takes-back steps r1 r2 n second)
+
+  -- What `give` says when it gives nothing.
+  gave_nothing : (state after : Progress S) (reader : Reading S) (k : Bool) (units : List ℕ) →
+      state.ready ≡ [] → state.ready ≡ after.ready →
+      (after.compatible ≡ state.compatible) × (after.reading ≡ state.reading) →
+      after ≡ record { compatible = k; reading = reader; ready = units } →
+      (units ≡ []) × (k ≡ state.compatible) × (reader ≡ state.reading)
+  gave_nothing state after reader k units empty same rest is =
+      (sym (ap (λ s. s.ready) is) ∙ sym same ∙ empty,
+      sym (ap (λ s. s.compatible) is) ∙ rest.0,
+      sym (ap (λ s. s.reading) is) ∙ rest.1)
+
+pub forms-impl-Iterator-for-Decompositions-I-next-returns-then-is_fixed {𝓁} :
+    forms-impl-Iterator-for-Decompositions-I-next-returns-then-is_fixed-goal {𝓁}
+forms-impl-Iterator-for-Decompositions-I-next-returns-then-is_fixed g known =
+    let steps = g.I-Iterator.next_gives in
+    let state = known.fields_of-self.state in
+    let fs = known.fields_of-self-state in
+    let k = fs.table in
+    let c = known.in_ok-c.field-0 in
+    let empty : state.ready ≡ [] = known.give.ensures.none known.in-None.is in
+    let (rest_empty, same, reader_is) =
+      gave_nothing steps state known.borrow-give.new fs.reader k (drop fs.at fs.units) empty
+        (rw known.in-None.is at known.give.ensures.given) known.give.ensures.rest fs.is in
+    let reached : Reaches steps fs.reader (some c) known.borrow-read.new =
+      subst (λ it. Reaches steps fs.reader it known.borrow-read.new) known.in_ok-c.is known.read-c.ensures.value in
+    let takes : Takes steps state.reading [ c ] known.borrow-read.new =
+      subst (λ r. Takes steps r [ c ] known.borrow-read.new) reader_is
+        (reaches-takes steps fs.reader known.borrow-read.new (some c) reached) in
+    let fixed : (ccc c ≡ 0) × (decomposition k c ≡ [ c ]) =
+      elim known.after-if-c-lt160-2.branch [
+        inl way ↦
+          let plain = low-plain k c (omega only way.if-c-lt160.is) in
+          (plain.starter, plain.atom)
+      | inr way ↦
+          subst (λ r. (ccc r.c ≡ 0) × (decomposition r.compatible r.c ≡ [ r.c ])) way.row.ensures.value
+            (way.is_fixed.ensures.value way.if-is_fixed.is)
+      ] in
+    let alone : decomposition state.compatible c ≡ [ c ] = subst (λ b. decomposition b c ≡ [ c ]) same fixed.1 in
+    let middle : Progress g.I.Value = record { compatible = k; reading = known.borrow-read.new; ready = drop fs.at fs.units } in
+    rw (known.fields_of-self.is, known.end-self)
+      (normalizes-one steps false state middle c empty rest_empty same takes
+        λ text _. fixed-form state.compatible c (optional middle.reading.unread ++ text) fixed.0 alone)
+
+pub forms-impl-Iterator-for-Decompositions-I-next-returns {𝓁} :
+    forms-impl-Iterator-for-Decompositions-I-next-returns-goal {𝓁}
+forms-impl-Iterator-for-Decompositions-I-next-returns g known =
+    let steps = g.I-Iterator.next_gives in
+    let state = known.fields_of-self.state in
+    let fs = known.fields_of-self-state in
+    let k = fs.table in
+    let c = known.in_ok-c.field-0 in
+    let empty : state.ready ≡ [] = known.give.ensures.none known.in-None.is in
+    let (_, same, reader_is) =
+      gave_nothing steps state known.borrow-give.new fs.reader k (drop fs.at fs.units) empty
+        (rw known.in-None.is at known.give.ensures.given) known.give.ensures.rest fs.is in
+    let reached : Reaches steps fs.reader (some c) known.borrow-read.new =
+      subst (λ it. Reaches steps fs.reader it known.borrow-read.new) known.in_ok-c.is known.read-c.ensures.value in
+    let takes : Takes steps state.reading [ c ] known.borrow-read.new =
+      subst (λ r. Takes steps r [ c ] known.borrow-read.new) reader_is
+        (reaches-takes steps fs.reader known.borrow-read.new (some c) reached) in
+    let middle : Progress g.I.Value = record { compatible = k; reading = known.borrow-read.new; ready = drop fs.at fs.units } in
+    rw (known.fields_of-self.is, known.end-self)
+      (normalizes-segment steps false state middle known.borrow-segment.new c known.segment.result empty same takes
+        known.segment.ensures.value)
+
+pub forms-impl-Iterator-for-Recompositions-I-next-returns-then-not-is_changed {𝓁} :
+    forms-impl-Iterator-for-Recompositions-I-next-returns-then-not-is_changed-goal {𝓁}
+forms-impl-Iterator-for-Recompositions-I-next-returns-then-not-is_changed g known =
+    let steps = g.I-Iterator.next_gives in
+    let state = known.fields_of-self.state in
+    let fs = known.fields_of-self-state in
+    let fr = known.fields_of-self-state-reader in
+    let k = fs.table in
+    let c = known.in_ok-c.field-0 in
+    let n = known.read-next.result in
+    let empty : state.ready ≡ [] = known.give.ensures.none known.in-None.is in
+    let (rest_empty, same, reader_is) =
+      gave_nothing steps state known.borrow-give.new fs.reader k (drop fs.at fs.units) empty
+        (rw known.in-None.is at known.give.ensures.given) known.give.ensures.rest fs.is in
+    let reached : Reaches steps fs.reader (some c) known.borrow-read.new =
+      subst (λ it. Reaches steps fs.reader it known.borrow-read.new) known.in_ok-c.is known.read-c.ensures.value in
+    let second = known.read-next.ensures.value in
+    let after : Reading g.I.Value = record { source = fr.source; has_ended = fr.has_ended; unread = n } in
+    let takes : Takes steps state.reading [ c ] after =
+      subst (λ r. Takes steps r [ c ] after) reader_is
+        (subst (λ r. Takes steps fs.reader [ c ] (record { source = r.source; has_ended = r.has_ended; unread = n })) fr.is
+          (two_reads steps fs.reader known.borrow-read.new known.borrow-read-2.new c n reached second)) in
+    let ends : n ≡ none → fr.has_ended ≡ true = λ isn't. sym (ap (λ r. r.has_ended) fr.is) ∙ second.1.lower.1 isn't in
+    let apart : (d : ℕ) → n ≡ some d → joins k d ≡ false =
+      λ d is.
+        elim known.match-next.branch [
+          inl way ↦ absurd (cc only (is, way.in-None-next.is))
+        | inr way ↦
+            let d_is : way.in-Some-next.field-0 ≡ d = cc only (is, way.in-Some-next.is) in
+            let e = way.in-Some-next.field-0 in
+            let no : joins k e ≡ false =
+              elim way.after-if-next-lt768.branch [
+                inl way2 ↦
+                  elim way2.after-if-next-lt768-in-Some.branch [
+                    inl way3 ↦ low-apart k e (omega only way3.if-next-lt768.is)
+                  | inr way3 ↦
+                      sym (ap (λ r. joins r.compatible r.c) way3.row.ensures.value) ∙ sym way3.joins.ensures.value
+                      ∙ way3.if-not-joins.is
+                  ]
+              | inr way2 ↦
+                  absurd (cc only (known.if-is_alone.is, way.is_alone-is, way2.is_alone-is))
+              ] in
+            subst (λ x. joins k x ≡ false) d_is no
+        ] in
+    let kept : is_kept k c ≡ true =
+      elim known.after-if-c-lt160.branch [
+        inl way ↦ plain-kept k c (low-plain k c (omega only way.if-c-lt160.is))
+      | inr way ↦
+          let changed : not (is_kept k c) ≡ false =
+            sym (ap (λ r. not (is_kept r.compatible r.c)) way.row-else-c-lt160.ensures.value)
+            ∙ sym way.is_changed.ensures.value ∙ way.if-not-is_changed.is in
+          grind_qf only changed
+      ] in
+    let middle : Progress g.I.Value = record { compatible = k; reading = after; ready = drop fs.at fs.units } in
+    let alone :
+        (text : List ℕ) → (fr.has_ended ≡ true → text ≡ []) →
+          form state.compatible true (c ∷ (optional n ++ text)) ≡ c ∷ form state.compatible true (optional n ++ text)
+      = λ text ended.
+          subst (λ b. form b true (c ∷ (optional n ++ text)) ≡ c ∷ form b true (optional n ++ text)) same
+            (kept-form k c n text kept (λ isn't. ended (ends isn't)) apart) in
+    rw (known.fields_of-self.is, known.end-self)
+      (normalizes-one steps true state middle c empty rest_empty same takes alone)
+
+pub forms-impl-Iterator-for-Recompositions-I-next-returns {𝓁} :
+    forms-impl-Iterator-for-Recompositions-I-next-returns-goal {𝓁}
+forms-impl-Iterator-for-Recompositions-I-next-returns g known =
+    let steps = g.I-Iterator.next_gives in
+    let state = known.fields_of-self.state in
+    let fs = known.fields_of-self-state in
+    let fr = known.fields_of-self-state-reader in
+    let k = fs.table in
+    let c = known.in_ok-c.field-0 in
+    let n = known.read-next.result in
+    let empty : state.ready ≡ [] = known.give.ensures.none known.in-None.is in
+    let (_, same, reader_is) =
+      gave_nothing steps state known.borrow-give.new fs.reader k (drop fs.at fs.units) empty
+        (rw known.in-None.is at known.give.ensures.given) known.give.ensures.rest fs.is in
+    let reached : Reaches steps fs.reader (some c) known.borrow-read.new =
+      subst (λ it. Reaches steps fs.reader it known.borrow-read.new) known.in_ok-c.is known.read-c.ensures.value in
+    let after : Reading g.I.Value = record { source = fr.source; has_ended = fr.has_ended; unread = n } in
+    let takes : Takes steps state.reading [ c ] after =
+      subst (λ r. Takes steps r [ c ] after) reader_is
+        (subst (λ r. Takes steps fs.reader [ c ] (record { source = r.source; has_ended = r.has_ended; unread = n })) fr.is
+          (two_reads steps fs.reader known.borrow-read.new known.borrow-read-2.new c n reached
+            known.read-next.ensures.value)) in
+    let middle : Progress g.I.Value = record { compatible = k; reading = after; ready = drop fs.at fs.units } in
+    rw (known.fields_of-self.is, known.end-self)
+      (normalizes-segment steps true state middle known.borrow-segment.new c known.segment.result empty same takes
+        known.segment.ensures.value)

@@ -1,0 +1,20 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Chars
+pub mod Forms
+pub mod Hash
+pub mod Pairs
+pub mod Places
+pub mod Quick
+pub mod Segment
+pub mod Table
+pub mod Tables
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)

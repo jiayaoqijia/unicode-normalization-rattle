@@ -1,0 +1,93 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.unicode_normalization.crate.given use
+    char-decompose-given, forms-impl-Reader-I-gather-given, forms-impl-Reader-I-gather-loop-self-bound-given,
+    quick-check-given, quick-check-loop-chars-bound-given, segment-compose_all-given, segment-decompose_into-given, segment-order-given,
+    segment-sort-given
+from Rattle.core.specs.Traits.Iterator.Ending use IsFinite, endless
+from Rattle.core.specs.Traits.Iterator use Yields
+from Rattle.unicode_normalization.specs use check_from, decompose, decomposition
+from Rattle.unicode_normalization.types use No, Yes
+from Rattle.unicode_normalization.specs.Iterating use Takes
+from Rattle.unicode_normalization.specs.Laws.Steps use left
+from Rattle.unicode_normalization.specs.Calls use Emits
+from Rattle.unicode_normalization.specs.Laws.Loops use Composing, Copied, Passes, Picks, Runs
+from native.List use drop, length, take
+from std.List use List, ◌++◌, ◌∷◌
+from std.Logic use Lift, ◌≢◌
+from std.Bool use false
+from std.Path use ◌≡◌
+
+abbrev pub char-decompose {𝓁} : (g : _) → char-decompose-given {𝓁, _} g
+char-decompose g = record {
+  loop-part = λ now.
+    (after : g.F.Value) → Emits g.F-FnMut.post now.emit_char now.part-iterator after →
+      Emits g.F-FnMut.post now.args.emit_char (decomposition now.args.table now.args.c) after;
+}
+
+abbrev pub forms-impl-Reader-I-gather {𝓁} : (g : _) → forms-impl-Reader-I-gather-given {𝓁, _} g
+forms-impl-Reader-I-gather g = record {
+  loop-self = λ now.
+    (taken : List ℕ) × Takes g.I-Iterator.next_gives now.args.self.old taken now.self.old
+      × (now.units.old ≡ decompose now.args.table (now.args.c ∷ taken))
+      × ((now.args.self.old.has_ended ≡ false → IsFinite g.I-Iterator.remaining now.args.self.old.source) →
+        now.self.old.has_ended ≡ false → IsFinite g.I-Iterator.remaining now.self.old.source);
+  loop-self-measure = λ now. left g.I-Iterator.remaining now.self;
+}
+
+abbrev pub forms-impl-Reader-I-gather-loop-self-bound {𝓁} :
+    (g : _) → forms-impl-Reader-I-gather-loop-self-bound-given {𝓁} g
+forms-impl-Reader-I-gather-loop-self-bound _ = endless
+
+abbrev pub quick-check {𝓁} : (g : _) → quick-check-given {𝓁, _} g
+quick-check g = record {
+  loop-chars = λ now.
+    (read : List ℕ) × Yields g.I-Iterator.next_gives now.args.chars read now.chars
+      × ((text : List ℕ) →
+        check_from now.args.table now.args.composed 0 Yes (read ++ text)
+          ≡ check_from now.args.table now.args.composed now.last now.result text)
+      × (now.result ≢ No)
+      × (IsFinite g.I-Iterator.remaining now.args.chars → IsFinite g.I-Iterator.remaining now.chars);
+  loop-chars-measure = λ now. g.I-Iterator.remaining.at_most now.chars;
+}
+
+abbrev pub quick-check-loop-chars-bound {𝓁} : (g : _) → quick-check-loop-chars-bound-given {𝓁} g
+quick-check-loop-chars-bound _ = endless
+
+abbrev pub segment-decompose_into {𝓁} : segment-decompose_into-given {𝓁, _}
+segment-decompose_into = record {
+  loop-part = λ now.
+    now.units.old ++ now.part-iterator ≡ now.args.units.old ++ decomposition now.args.table now.args.c;
+}
+
+abbrev pub segment-order {𝓁} : segment-order-given {𝓁, _}
+segment-order = record {
+  loop-i = λ now. Runs now.args.units.old now.units.old now.start now.i now.last now.is_sorted;
+  loop-i-measure = λ now. length now.units - now.i;
+}
+
+abbrev pub segment-sort {𝓁} : segment-sort-given {𝓁, _}
+segment-sort = record {
+  loop-sorted = λ now. Passes (take (now.end - now.start) (drop now.start now.args.units.old)) now.sorted now.class;
+  loop-sorted-measure = λ now. 255 - now.class;
+  loop-i = λ now.
+    (now.start ≤ now.i) × (now.i ≤ now.end)
+      × Picks (take (now.end - now.start) (drop now.start now.args.units.old)) now.sorted-initial now.sorted now.class
+          now.next (now.i - now.start);
+  loop-i-measure = λ now. now.end - now.i;
+  loop-i-2 = λ now. (now.i ≤ length now.sorted) × Copied now.args.units.old now.sorted now.units.old now.start now.i;
+  loop-i-2-measure = λ now. length now.sorted - now.i;
+}
+
+abbrev pub segment-compose_all {𝓁} : segment-compose_all-given {𝓁, _}
+segment-compose_all = record {
+  loop-i = λ now. Composing now.args.units.old now.units.old now.starter now.last now.kept now.i;
+  loop-i-measure = λ now. length now.units - now.i;
+}

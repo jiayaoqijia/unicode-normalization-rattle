@@ -1,0 +1,14 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A function that is called with one character after the other.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift
+from std.Path use ◌≡◌
+
+-- `post` says what a call does: the function before it, the character, nothing as the result, and the function after.
+abbrev pub Emits {ℓ} : {F : Type 0} (post : F → ℕ → Unit {0} → F → Type ℓ) (before : F) → List ℕ → (after : F) → Type ℓ
+Emits _ before [] after = Lift {0, ℓ} (before ≡ after)
+Emits {F = F} post before (c ∷ text) after = (next : F) × post before c tt next × Emits post next text after

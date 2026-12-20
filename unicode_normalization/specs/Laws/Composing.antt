@@ -1,0 +1,149 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Canonical composition one step at a time, and what holds for its result.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, is_blocked, is_reorderable
+from Rattle.unicode_normalization.specs.Laws.Ordering use
+    Fits, IsOrdered, after_starter, before_starter, ordered_join, ordered_left, ordered_right
+from native.Bool use eqb, leb, ltb
+from native.List use length, lengths
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the algorithm does at a character: it composes, or the character is the next starter, or it stays.
+pub data Step (l : ℕ) (between : List ℕ) (c : ℕ) : Type 0 where
+  composes : (p : ℕ) → is_blocked between c ≡ false → composite l c ≡ some p →
+      ((text : List ℕ) → compose_after l between (c ∷ text) ≡ compose_after p between text) → Step l between c
+  starts : cond (is_blocked between c) none (composite l c) ≡ none → ccc c ≡ 0 →
+      ((text : List ℕ) → compose_after l between (c ∷ text) ≡ l ∷ between ++ compose_after c [] text) →
+      Step l between c
+  stays : cond (is_blocked between c) none (composite l c) ≡ none → 0 < ccc c →
+      ((text : List ℕ) → compose_after l between (c ∷ text) ≡ compose_after l (between ++ [ c ]) text) →
+      Step l between c
+
+pub step : (l : ℕ) (between : List ℕ) (c : ℕ) → Step l between c
+unfolding compose_after
+step l between c = go (is_blocked between c) (composite l c) refl refl
+  where
+    class : (is_zero : Bool) → eqb (ccc c) 0 ≡ is_zero →
+        cond (is_blocked between c) none (composite l c) ≡ none → Step l between c
+    class true zero nothing = starts nothing (grind) λ text. rw (nothing, zero) refl
+    class false some_class nothing = stays nothing (grind) λ text. rw (nothing, some_class) refl
+    go : (b : Bool) (found : Option ℕ) → is_blocked between c ≡ b → composite l c ≡ found → Step l between c
+    go false (some p) free is = composes p free is λ text. rw (free, is) refl
+    go false none free is = class (eqb (ccc c) 0) refl (rw (free, is) refl)
+    go true _ blocked _ = class (eqb (ccc c) 0) refl (rw blocked refl)
+
+-- ---- Lengths
+
+pub after_length : (l : ℕ) (between text : List ℕ) → length between < length (compose_after l between text)
+unfolding compose_after
+after_length l between [] = grind lengths
+after_length l between (c ∷ text) =
+    go (step l between c) (λ p. after_length p between text) (after_length l (between ++ [ c ]) text)
+  where
+    go : Step l between c → ((p : ℕ) → length between < length (compose_after p between text)) →
+        length (between ++ [ c ]) < length (compose_after l (between ++ [ c ]) text) →
+        length between < length (compose_after l between (c ∷ text))
+    go (composes p _ _ next) with_p _ = rw (next text) (with_p p)
+    go (starts _ _ next) _ _ = rw (next text) (grind lengths)
+    go (stays _ _ next) _ later = rw (next text) (grind (lengths, later))
+
+-- ---- The result is ordered, if the text was
+
+pub starter_first : (l : ℕ) (text : List ℕ) → ccc l ≡ 0 → IsOrdered text → IsOrdered (l ∷ text)
+starter_first _ [] _ _ = (tt, tt)
+starter_first l (c ∷ text) zero rest = (after_starter l c zero, rest)
+
+-- The first character after a starter is one too.
+pub after_head : (l : ℕ) (between text : List ℕ) → ccc l ≡ 0 →
+    ((a b p : ℕ) → composite a b ≡ some p → ccc p ≡ 0) →
+    (first : ℕ) × (rest : List ℕ) × (compose_after l between text ≡ first ∷ rest) × (ccc first ≡ 0)
+unfolding compose_after
+after_head l between [] zero _ = (l, between, refl, zero)
+after_head l between (c ∷ text) zero starters =
+    go (step l between c) (λ p zero_p. after_head p between text zero_p starters)
+      (after_head l (between ++ [ c ]) text zero starters)
+  where
+    go : Step l between c →
+        ((p : ℕ) → ccc p ≡ 0 →
+          (first : ℕ) × (rest : List ℕ) × (compose_after p between text ≡ first ∷ rest) × (ccc first ≡ 0)) →
+        ((first : ℕ) × (rest : List ℕ) × (compose_after l (between ++ [ c ]) text ≡ first ∷ rest) × (ccc first ≡ 0)) →
+        (first : ℕ) × (rest : List ℕ) × (compose_after l between (c ∷ text) ≡ first ∷ rest) × (ccc first ≡ 0)
+    go (composes p _ found next) with_p _ =
+        let it = with_p p (starters l c p found) in (it.0, it.1, next text ∙ it.2, it.3)
+    go (starts _ _ next) _ _ = (l, between ++ compose_after c [] text, next text, zero)
+    go (stays _ _ next) _ it = (it.0, it.1, next text ∙ it.2, it.3)
+
+joined : (between : List ℕ) (c : ℕ) (text : List ℕ) → ccc c ≡ 0 →
+    ((a b p : ℕ) → composite a b ≡ some p → ccc p ≡ 0) →
+    IsOrdered between → IsOrdered (compose_after c [] text) → IsOrdered (between ++ compose_after c [] text)
+joined between c text zero starters first second =
+    let it = after_head c [] text zero starters in
+    subst (λ it. IsOrdered (between ++ it)) (sym it.2)
+      (ordered_join between it.0 it.1 it.3 first (subst IsOrdered it.2 second))
+
+-- The classes after `c` go on from those before it.
+skips : (b c : ℕ) (text : List ℕ) → 0 < ccc b → ccc b < ccc c → Fits c text → Fits b text
+unfolding is_reorderable
+skips _ _ [] _ _ _ = tt
+skips b c (d ∷ text) some_b less fits = grind
+
+pub without : (between : List ℕ) (c : ℕ) (text : List ℕ) → is_blocked between c ≡ false →
+    IsOrdered (between ++ c ∷ text) → IsOrdered (between ++ text)
+unfolding is_blocked
+without [] _ _ _ (_, rest) = rest
+without (b ∷ []) c text free (_, (fits, rest)) =
+    (skips b c text (grind only free) (grind only free) fits, rest)
+without (b ∷ d ∷ between) c text free (fits, rest) = (fits, without (d ∷ between) c text (grind_qf only free) rest)
+
+pub after-ordered : (l : ℕ) (between text : List ℕ) → ccc l ≡ 0 →
+    ((a b p : ℕ) → composite a b ≡ some p → ccc p ≡ 0) →
+    IsOrdered (between ++ text) → IsOrdered (compose_after l between text)
+unfolding compose_after
+after-ordered l between [] zero _ whole = starter_first l between zero (subst IsOrdered (append-nil between) whole)
+after-ordered l between (c ∷ text) zero starters whole =
+    go (step l between c) (λ p zero_p. after-ordered p between text zero_p starters)
+      (λ zero_c. after-ordered c [] text zero_c starters) (after-ordered l (between ++ [ c ]) text zero starters)
+  where
+    go : Step l between c →
+        ((p : ℕ) → ccc p ≡ 0 → IsOrdered (between ++ text) → IsOrdered (compose_after p between text)) →
+        (ccc c ≡ 0 → IsOrdered text → IsOrdered (compose_after c [] text)) →
+        (IsOrdered ((between ++ [ c ]) ++ text) → IsOrdered (compose_after l (between ++ [ c ]) text)) →
+        IsOrdered (compose_after l between (c ∷ text))
+    go (composes p free found next) with_p _ _ =
+        subst IsOrdered (sym (next text)) (with_p p (starters l c p found) (without between c text free whole))
+    go (starts _ zero_c next) _ with_c _ =
+        subst IsOrdered (sym (next text))
+          (starter_first l (between ++ compose_after c [] text) zero
+            (joined between c text zero_c starters (ordered_left between (c ∷ text) whole)
+              (with_c zero_c (ordered_right between (c ∷ text) whole).1)))
+    go (stays _ _ next) _ _ later =
+        subst IsOrdered (sym (next text)) (later (subst IsOrdered (sym (append_assoc between [ c ] text)) whole))
+
+pub compose-ordered : (text : List ℕ) → ((a b p : ℕ) → composite a b ≡ some p → ccc p ≡ 0) → IsOrdered text →
+    IsOrdered (compose text)
+unfolding compose
+compose-ordered [] _ _ = tt
+compose-ordered (c ∷ text) starters (fits, rest) =
+    go (eqb (ccc c) 0) refl (compose-ordered text starters rest) (keeps_fit c text fits)
+  where
+    go : (z : Bool) → eqb (ccc c) 0 ≡ z → IsOrdered (compose text) → Fits c (compose text) →
+        IsOrdered (cond z (compose_after c [] text) (c ∷ compose text))
+    go true zero _ _ = after-ordered c [] text (grind only zero) starters rest
+    go false _ later fits = (fits, later)
+    keeps_fit : (c : ℕ) (text : List ℕ) → Fits c text → Fits c (compose text)
+    keeps_fit c [] _ = tt
+    keeps_fit c (d ∷ text) fits = pick (eqb (ccc d) 0) refl
+      where
+        pick : (z : Bool) → eqb (ccc d) 0 ≡ z → Fits c (cond z (compose_after d [] text) (d ∷ compose text))
+        pick true zero =
+            let it = after_head d [] text (grind only zero) starters in
+            subst (Fits c) (sym it.2) (before_starter c it.0 it.3)
+        pick false _ = fits

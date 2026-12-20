@@ -1,0 +1,67 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Traits.Iterator.Ending use endless
+from Rattle.core.specs.Traits.Iterator.Remaining use first_chars
+from Rattle.core.specs.Text.Utf8 use IsFirst, Takes
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, Yields
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.example.crate.needs use equivalent-eq-ends-goal, equivalent-returns-goal
+from Rattle.unicode_normalization.specs use form
+from Rattle.unicode_normalization.specs.Iterating use Normalizes, started
+from Rattle.unicode_normalization.specs.Laws use equivalent-nfc
+from Rattle.unicode_normalization.specs.Laws.Runs use chars-prefix, chars-run, equates-lists
+from Rattle.unicode_normalization.specs.Laws.Steps use finite-source, finite-start
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, ◌++◌
+from std.Logic use ◌↔◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub equivalent-eq-ends {𝓁} : equivalent-eq-ends-goal {𝓁}
+equivalent-eq-ends known _ =
+    let short_a : 18 * length known.args.a.now < endless =
+      omega only (known.ranges.a-facts, known.wide_words.address_space) in
+    let short_b : 18 * length known.args.b.now < endless =
+      omega only (known.ranges.b-facts, known.wide_words.address_space) in
+    ((rw known.nfc.ensures.value (finite-start first_chars true false known.args.a.now short_a),
+      λ it fin. record { lower = (λ e. finite-source first_chars true it.old fin e, λ _ _. tt) }),
+    record { lower = tt },
+    λ made is.
+      (rw (is, known.nfc-2.ensures.value) (finite-start first_chars true false known.args.b.now short_b),
+      λ it fin. record { lower = (λ e. finite-source first_chars true it.old fin e, λ _ _. tt) }),
+    λ _ _. tt,
+    λ _. ((λ _. tt, tt), ((λ _. tt, tt), tt)),
+    λ _. tt,
+    λ _. ((λ _. tt, tt), ((λ _. tt, tt), tt)))
+
+pub equivalent-returns {𝓁} : equivalent-returns-goal {𝓁}
+unfolding form
+equivalent-returns known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let says =
+      equates-lists _ (λ it made. made ≡ it) _ _
+        (λ x y is. let e : eqb x y ≡ true = sym (ap (λ f. f x y) nat_eq_is_eqb) ∙ is in grind only e)
+        (λ x. ap (λ f. f x x) nat_eq_is_eqb ∙ grind) known.nfc.result known.nfc-2.result
+        (form false true (characters_of a)) (form false true (characters_of b))
+        (λ xs drains. chars-run true false a xs (subst (λ o. Drains (Normalizes (Lifted {𝓁} (Takes IsFirst)) true) o xs) known.nfc.ensures.value drains))
+        (λ xs p yields. chars-prefix true false a xs p (subst (λ o. Yields (Normalizes (Lifted {𝓁} (Takes IsFirst)) true) o xs p) known.nfc.ensures.value yields))
+        (λ others made ys drains.
+          let start : others ≡ started false b = made ∙ known.nfc-2.ensures.value in
+          chars-run true false b ys (subst (λ o. Drains (Normalizes (Lifted {𝓁} (Takes IsFirst)) true) o ys) start drains))
+        (λ others made ys p yields.
+          let start : others ≡ started false b = made ∙ known.nfc-2.ensures.value in
+          chars-prefix true false b ys p (subst (λ o. Yields (Normalizes (Lifted {𝓁} (Takes IsFirst)) true) o ys p) start yields))
+        known.eq.result known.eq.ensures.value in
+    let iff = equivalent-nfc (characters_of a) (characters_of b) in
+    (λ t. iff.1 (sym (says.0 t)), λ e. says.1 (sym (iff.0 e)))

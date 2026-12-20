@@ -1,0 +1,287 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The quick check reads the characters one at a time, as `check_from` does.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Quick ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Text.Utf8 use IsFirst, Takes
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, Steps, Yields
+from Rattle.core.specs.Traits.Iterator.Drained use then_more
+from Rattle.unicode_normalization.crate.needs use
+    quick-check-loop-chars-preserved-2-goal, quick-check-loop-chars-preserved-goal, quick-check-returns-goal,
+    quick-check-returns-then-is_changed-goal, quick-is_form-returns-goal, quick-is_same-eq-ends-goal, quick-is_same-returns-goal, quick-is_nfc-returns-goal,
+    quick-is_nfkc-returns-goal, quick-is_nfd-returns-goal, quick-is_nfkd-returns-goal, quick-is_form-returns-then-is_ascii-goal
+from Rattle.unicode_normalization.specs use ccc, check_from, decomposition, form, quick_check, starts_with_second
+from Rattle.unicode_normalization.specs.Laws.Checks use bool_iff, check-next, check-plain, check-stop, quick-maybe
+from Rattle.unicode_normalization.specs.Laws.Quick use quick-no, quick-yes
+from Rattle.unicode_normalization.specs.Laws.Tables use facts
+from Rattle.unicode_normalization.specs.Laws.Runs use chars-prefix, chars-run, equates-lists
+from Rattle.unicode_normalization.specs.Laws.Texts use ascii-characters, ascii-form, drains-characters, yields-characters
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.core.specs.Traits.Iterator.Ending use endless
+from Rattle.core.specs.Traits.Iterator.Remaining use first_chars
+from Rattle.unicode_normalization.specs.Laws.Steps use finite-source, finite-start, yields-append
+from Rattle.unicode_normalization.specs.Laws.Walk use low-plain
+from Rattle.unicode_normalization.specs.Iterating use Normalizes, started
+from Rattle.unicode_normalization.specs.Rows use is_kept
+from Rattle.unicode_normalization.types use Maybe, No, Yes
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from native.List use length
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {S : Type 0} (steps : Steps {ℓ} S ℕ) where
+  one_more : (a : S) (read : List ℕ) (b : S) (c : ℕ) (after : S) → Yields steps a read b → steps b (some c) after →
+      Yields steps a (read ++ [ c ]) after
+  one_more a read b c after yields step = yields-append steps a read b [ c ] after yields (after, step, record { lower = refl })
+
+pub quick-check-loop-chars-preserved {𝓁} : quick-check-loop-chars-preserved-goal {𝓁}
+quick-check-loop-chars-preserved g known =
+    let steps = g.I-Iterator.next_gives in
+    let k = known.args.table in
+    let composed = known.args.composed in
+    let c = known.in-Some.field-0 in
+    let (read, yields, so_far, not_no, finite) = known.loop-chars.invariant in
+    let step : steps known.loop-chars.chars (some c) known.borrow-next.new =
+      subst (λ it. steps known.loop-chars.chars it known.borrow-next.new) known.in-Some.is known.next.ensures.value in
+    (read ++ [ c ], one_more steps known.args.chars read known.loop-chars.chars c known.borrow-next.new yields step,
+    λ text.
+      ap (check_from k composed 0 Yes) (append_assoc read [ c ] text) ∙ so_far (c ∷ text)
+      ∙ check-plain k composed known.loop-chars.last known.loop-chars.result c text
+          (low-plain k c (omega only known.if-c-lt160.is)),
+    not_no,
+    λ start.
+      let before = finite start in
+      omega only (g.I-Iterator.remaining.shrinks known.loop-chars.chars c known.borrow-next.new step before, before))
+
+pub quick-check-loop-chars-preserved-2 {𝓁} : quick-check-loop-chars-preserved-2-goal {𝓁}
+quick-check-loop-chars-preserved-2 g known =
+    let steps = g.I-Iterator.next_gives in
+    let k = known.args.table in
+    let composed = known.args.composed in
+    let c = known.in-Some.field-0 in
+    let row = known.row-row.ensures.value in
+    let (read, yields, so_far, not_no, finite) = known.loop-chars.invariant in
+    let step : steps known.loop-chars.chars (some c) known.borrow-next.new =
+      subst (λ it. steps known.loop-chars.chars it known.borrow-next.new) known.in-Some.is known.next.ensures.value in
+    let class_is : known.class-class.result ≡ ccc c = known.class-class.ensures.value ∙ ap (λ r. ccc r.c) row in
+    let changed_is :
+        known.if-composed.is_changed ≡ not (cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]))
+      = elim known.if-composed.branch [
+          inl way ↦
+            rw way.if-composed.is
+              (way.is_changed-is ∙ way.is_changed-is_changed.ensures.value ∙ ap (λ r. not (is_kept r.compatible r.c)) row)
+        | inr way ↦
+            let says = subst (λ r. (way.is_whole.result ≡ true) ↔ (decomposition r.compatible r.c ≡ [ r.c ])) row
+              way.is_whole.ensures.value in
+            let same : way.is_whole.result ≡ text_eq (decomposition k c) [ c ] =
+              bool_iff way.is_whole.result (text_eq (decomposition k c) [ c ])
+                (λ t. (text_eq-eq (decomposition k c) [ c ]).1 (says.0 t),
+                λ t. says.1 ((text_eq-eq (decomposition k c) [ c ]).0 t)) in
+            rw way.if-composed.is (way.is_changed-is ∙ way.is_changed.is ∙ ap not same)
+        ] in
+    let whole : cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ true =
+      grind_qf only (changed_is, known.if-is_changed.is) in
+    let placed : ltb (ccc c) known.loop-chars.last && ltb 0 (ccc c) ≡ false =
+      elim known.not-then-class-last.branch [
+        inl way ↦ grind only (way.if-class-last.is, class_is)
+      | inr way ↦ grind only (way.if-class-last.is, way.if-class-ne0.is, class_is)
+      ] in
+    let update :
+        known.after-if-composed.result
+          ≡ cond (composed && starts_with_second (decomposition k c)) Maybe known.loop-chars.result
+      = elim known.after-if-composed.branch [
+          inl way ↦
+            let may = subst (λ r. way.may_compose.result ≡ (is_kept r.compatible r.c && starts_with_second (decomposition r.compatible r.c))) row way.may_compose.ensures.value in
+            let both : composed && starts_with_second (decomposition k c) ≡ true =
+              grind_qf only (may, way.if-may_compose.is, way.if-composed-in-Some.is) in
+            way.result-is ∙ rw both refl
+        | inr way ↦
+            let neither : composed && starts_with_second (decomposition k c) ≡ false =
+              elim way.not-then-composed.branch [
+                inl way2 ↦ rw way2.if-composed-in-Some.is refl
+              | inr way2 ↦
+                  let may = subst (λ r. way2.may_compose.result ≡ (is_kept r.compatible r.c && starts_with_second (decomposition r.compatible r.c))) row way2.may_compose.ensures.value in
+                  let kept : is_kept k c ≡ true = rw way2.if-composed-in-Some.is at whole in
+                  grind_qf only (may, way2.if-may_compose.is, way2.if-composed-in-Some.is, kept)
+              ] in
+            way.result-is ∙ rw neither refl
+        ] in
+    let still : known.after-if-composed.result ≢ No =
+      elim known.after-if-composed.branch [
+        inl way ↦ λ isn't. cc only (isn't, way.result-is)
+      | inr way ↦ λ isn't. not_no (sym way.result-is ∙ isn't)
+      ] in
+    (read ++ [ c ], one_more steps known.args.chars read known.loop-chars.chars c known.borrow-next.new yields step,
+    λ text.
+      ap (check_from k composed 0 Yes) (append_assoc read [ c ] text) ∙ so_far (c ∷ text)
+      ∙ check-next k composed known.loop-chars.last known.loop-chars.result c text placed whole
+      ∙ rw (class_is, update) refl,
+    still,
+    λ start.
+      let before = finite start in
+      omega only (g.I-Iterator.remaining.shrinks known.loop-chars.chars c known.borrow-next.new step before, before))
+
+pub quick-check-returns-then-is_changed {𝓁} : quick-check-returns-then-is_changed-goal {𝓁}
+unfolding quick_check
+quick-check-returns-then-is_changed g known =
+    let steps = g.I-Iterator.next_gives in
+    let k = known.args.table in
+    let composed = known.args.composed in
+    let c = known.in-Some.field-0 in
+    let row = known.row-row.ensures.value in
+    let (read, yields, so_far, _, _) = known.loop-chars.invariant in
+    let step : steps known.loop-chars.chars (some c) known.borrow-next.new =
+      subst (λ it. steps known.loop-chars.chars it known.borrow-next.new) known.in-Some.is known.next.ensures.value in
+    let class_is : known.class-class.result ≡ ccc c = known.class-class.ensures.value ∙ ap (λ r. ccc r.c) row in
+    let changed_is :
+        known.if-composed.is_changed ≡ not (cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]))
+      = elim known.if-composed.branch [
+          inl way ↦
+            rw way.if-composed.is
+              (way.is_changed-is ∙ way.is_changed-is_changed.ensures.value ∙ ap (λ r. not (is_kept r.compatible r.c)) row)
+        | inr way ↦
+            let says = subst (λ r. (way.is_whole.result ≡ true) ↔ (decomposition r.compatible r.c ≡ [ r.c ])) row
+              way.is_whole.ensures.value in
+            let same : way.is_whole.result ≡ text_eq (decomposition k c) [ c ] =
+              bool_iff way.is_whole.result (text_eq (decomposition k c) [ c ])
+                (λ t. (text_eq-eq (decomposition k c) [ c ]).1 (says.0 t),
+                λ t. says.1 ((text_eq-eq (decomposition k c) [ c ]).0 t)) in
+            rw way.if-composed.is (way.is_changed-is ∙ way.is_changed.is ∙ ap not same)
+        ] in
+    let stop :
+        (ltb (ccc c) known.loop-chars.last && ltb 0 (ccc c) ≡ true)
+          ⊎ (cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ false)
+      = elim known.after-if-class-last-in-Some.branch [
+        inl way ↦
+          let placed : ltb (ccc c) known.loop-chars.last && ltb 0 (ccc c) ≡ true =
+            grind only (way.if-class-last.is, way.if-class-ne0.is, class_is) in
+          inl placed
+      | inr way ↦
+          let changed : cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ false =
+            grind_qf only (changed_is, way.if-is_changed.is) in
+          inr changed
+      ] in
+    (read ++ [ c ],
+    inr (record { lower = refl }, known.borrow-next.new,
+      one_more steps known.args.chars read known.loop-chars.chars c known.borrow-next.new yields step),
+    record {
+      lower = λ text _.
+        ap (check_from k composed 0 Yes) (append_assoc read [ c ] text) ∙ so_far (c ∷ text)
+        ∙ check-stop k composed known.loop-chars.last known.loop-chars.result c text stop;
+    })
+
+pub quick-check-returns {𝓁} : quick-check-returns-goal {𝓁}
+unfolding quick_check check_from
+quick-check-returns g known =
+    let steps = g.I-Iterator.next_gives in
+    let k = known.args.table in
+    let composed = known.args.composed in
+    let (read, yields, so_far, not_no, _) = known.loop-chars.invariant in
+    let last : steps known.loop-chars.chars none known.borrow-next.new =
+      subst (λ it. steps known.loop-chars.chars it known.borrow-next.new) known.in-None.is known.next.ensures.value in
+    let drains : Drains steps known.args.chars read =
+      subst (λ xs. Drains steps known.args.chars xs) (append-nil read)
+        (then_more steps known.args.chars read known.loop-chars.chars [] yields (known.borrow-next.new, last)) in
+    (read, inl drains,
+    record {
+      lower = λ text only.
+        rw (only not_no) (so_far []);
+    })
+
+pub quick-is_form-returns-then-is_ascii {𝓁} : quick-is_form-returns-then-is_ascii-goal {𝓁}
+quick-is_form-returns-then-is_ascii known =
+    let all = known.is_ascii.ensures.value.0 known.if-is_ascii.is in
+    let same = ascii-characters known.args.s.now all in
+    (λ _. rw same (ascii-form known.args.table known.args.composed known.args.s.now all), λ _. refl)
+
+pub quick-is_form-returns {𝓁} : quick-is_form-returns-goal {𝓁}
+quick-is_form-returns known =
+    let k = known.args.table in
+    let composed = known.args.composed in
+    let text = characters_of known.args.s.now in
+    let source = known.chars.ensures.same in
+    let (read, how, says) = known.check.ensures.value in
+    elim known.match-check.branch [
+      inl way ↦
+        let yes : quick_check k composed text ≡ Yes =
+          elim how [
+            inl drains ↦
+              let is : text ≡ read = drains-characters known.args.s.now read (rw source at drains) in
+              rw is (ap (quick_check k composed) (sym (append-nil read)) ∙ says.lower [] (λ _. refl) ∙ way.in-Yes.is)
+          | inr stopped ↦ absurd (cc only (stopped.0.lower, way.in-Yes.is))
+          ] in
+        rw way.value-is (λ _. quick-yes k (facts k) composed text yes, λ _. refl)
+    | inr (inl way) ↦
+        let no : quick_check k composed text ≡ No =
+          elim how [
+            inl drains ↦
+              let is : text ≡ read = drains-characters known.args.s.now read (rw source at drains) in
+              rw is (ap (quick_check k composed) (sym (append-nil read)) ∙ says.lower [] (λ isn't. absurd (isn't way.in-No.is)) ∙ way.in-No.is)
+          | inr (_, after, yields) ↦
+              let (x, is) = yields-characters known.args.s.now read after (rw source at yields) in
+              rw is (says.lower x (λ isn't. absurd (isn't way.in-No.is)) ∙ way.in-No.is)
+          ] in
+        rw way.value-is (λ wrong. absurd (cc only wrong), λ same. absurd (quick-no k (facts k) composed text no same))
+    | inr (inr way) ↦
+        let maybe : quick_check k composed (read ++ []) ≡ Maybe =
+          says.lower [] (λ _. refl) ∙ way.in-Maybe.is in
+        rw (way.value-is, quick-maybe k composed (read ++ []) maybe) way.is_same.ensures.value
+    ]
+
+pub quick-is_same-returns {𝓁} : quick-is_same-returns-goal {𝓁}
+quick-is_same-returns known =
+    let k = known.args.table in
+    let s = known.args.s.now in
+    let text = characters_of s in
+    let left_is = known.chars.ensures.same in
+    let right_is = known.chars-2.ensures.same in
+    equates-lists _ (λ it made. made ≡ it) _ _ (λ x y is. let e : eqb x y ≡ true = sym (ap (λ f. f x y) nat_eq_is_eqb) ∙ is in grind only e)
+      (λ x. ap (λ f. f x x) nat_eq_is_eqb ∙ grind) known.chars.result known.new.result text (form k true text)
+      (λ xs drains. sym (drains-characters s xs (rw left_is at drains)))
+      (λ xs p yields. let (rest, is) = yields-characters s xs p (rw left_is at yields) in (rest, is))
+      (λ others made ys drains.
+        let start : others ≡ started k s = made ∙ known.new.ensures.value ∙ ap (started k) right_is in
+        chars-run true k s ys (subst (λ o. Drains (Normalizes (Lifted {𝓁} (Takes IsFirst)) true) o ys) start drains))
+      (λ others made ys p yields.
+        let start : others ≡ started k s = made ∙ known.new.ensures.value ∙ ap (started k) right_is in
+        chars-prefix true k s ys p (subst (λ o. Yields (Normalizes (Lifted {𝓁} (Takes IsFirst)) true) o ys p) start yields))
+      known.eq.result known.eq.ensures.value
+
+pub quick-is_same-eq-ends {𝓁} : quick-is_same-eq-ends-goal {𝓁}
+quick-is_same-eq-ends known _ =
+    let short : 18 * length known.args.s.now < endless = omega only (known.ranges.s-facts, known.wide_words.address_space) in
+    ((rw known.chars.ensures.same (omega only short), λ _ _. tt),
+    record { lower = tt },
+    λ made is.
+      (rw (is, known.new.ensures.value, known.chars-2.ensures.same) (finite-start first_chars true known.args.table known.args.s.now short),
+      λ it fin. record { lower = (λ e. finite-source first_chars true it.old fin e, λ _ _. tt) }),
+    λ _ _. tt,
+    λ _. tt,
+    λ _. tt,
+    λ _. ((λ _. tt, tt), ((λ _. tt, tt), tt)))
+
+pub quick-is_nfc-returns {𝓁} : quick-is_nfc-returns-goal {𝓁}
+unfolding form
+quick-is_nfc-returns known = rw known.canonical.ensures.value at known.is_form.ensures.value
+
+pub quick-is_nfkc-returns {𝓁} : quick-is_nfkc-returns-goal {𝓁}
+unfolding form
+quick-is_nfkc-returns known = rw known.compatible.ensures.value at known.is_form.ensures.value
+
+pub quick-is_nfd-returns {𝓁} : quick-is_nfd-returns-goal {𝓁}
+unfolding form
+quick-is_nfd-returns known = rw known.canonical.ensures.value at known.is_form.ensures.value
+
+pub quick-is_nfkd-returns {𝓁} : quick-is_nfkd-returns-goal {𝓁}
+unfolding form
+quick-is_nfkd-returns known = rw known.compatible.ensures.value at known.is_form.ensures.value

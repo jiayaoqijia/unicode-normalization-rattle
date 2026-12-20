@@ -1,0 +1,143 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The steps on a piece of text: decomposing, ordering, composing.
+
+use std::marker::Model;
+
+use crate::pairs::{compose, jamo};
+use crate::table::{Row, Table};
+
+ghost { from Rattle.unicode_normalization.specs.Laws.Keeping use AtLeast };
+ghost { from Rattle.unicode_normalization.specs.Laws.Ordering use IsOrdered };
+ghost { from native.List use drop, take };
+
+/// A character and its combining class. In a clause, it is just the character.
+#[derive(Clone, Copy)]
+pub(crate) struct Unit {
+    pub(crate) c: char,
+    pub(crate) class: u8,
+    ghost right: { class ≡ specs.ccc c },
+}
+
+impl Model for Unit {
+    ghost Value = { ℕ };
+    ghost Unit = { λ c _. c };
+}
+
+/// Appends the decomposition of a character.
+#[inline]
+#[total]
+pub(crate) fn decompose_into(units: &mut Vec<Unit>, table: Table, c: char)
+    ensures { units.new ≡ units.old ++ specs.decomposition table c }
+{
+    let row = table.row(c);
+    if row.is_whole() {
+        units.push(Unit { c, class: row.class() });
+        return;
+    }
+    if row.is_syllable() {
+        let (l, v, t) = jamo(c);
+        units.push(Unit { c: l, class: 0 });
+        units.push(Unit { c: v, class: 0 });
+        if let Some(t) = t {
+            units.push(Unit { c: t, class: 0 });
+        }
+        return;
+    }
+    for &part in row.parts() {
+        units.push(Unit { c: part, class: table.row(part).class() });
+    }
+}
+
+/// Puts the marks between any two starters in order.
+#[total]
+pub(crate) fn order(units: &mut Vec<Unit>)
+    ensures { units.new ≡ specs.order units.old }
+{
+    let mut start = 0;
+    let mut last = 0;
+    let mut is_sorted = true;
+    let mut i = 0;
+    while i < units.len() {
+        let class = units[i].class;
+        if class == 0 {
+            if !is_sorted {
+                sort(units, start, i);
+            }
+            start = i + 1;
+            is_sorted = true;
+        } else if class < last {
+            is_sorted = false;
+        }
+        last = class;
+        i += 1;
+    }
+    if !is_sorted {
+        sort(units, start, i);
+    }
+}
+
+/// Sorts the marks of a run by their class, and keeps the order of those with the same class.
+#[cold]
+#[total]
+fn sort(units: &mut Vec<Unit>, start: usize, end: usize)
+    requires bounds { (start ≤ end) × (end ≤ length units.old) }
+    requires marks { AtLeast 1 (take (end - start) (drop start units.old)) }
+    ensures {
+        units.new
+          ≡ take start units.old ++ (specs.order (take (end - start) (drop start units.old)) ++ drop end units.old)
+    }
+{
+    let mut sorted: Vec<Unit> = Vec::with_capacity(end - start);
+    let mut class = 1;
+    // One pass over the run takes all marks of one class, and finds the next class.
+    while sorted.len() < end - start {
+        let mut next = 255;
+        let mut i = start;
+        while i < end {
+            let unit = units[i];
+            if unit.class == class {
+                sorted.push(unit);
+            } else if class < unit.class && unit.class < next {
+                next = unit.class;
+            }
+            i += 1;
+        }
+        class = next;
+    }
+    let mut i = 0;
+    while i < sorted.len() {
+        units[start + i] = sorted[i];
+        i += 1;
+    }
+}
+
+/// Composes what is left of the canonical composition algorithm.
+#[total]
+pub(crate) fn compose_all(units: &mut Vec<Unit>)
+    requires { IsOrdered units.old }
+    ensures { units.new ≡ specs.compose units.old }
+{
+    let mut starter = units.len();
+    let mut last = 0;
+    let mut kept = 0;
+    let mut i = 0;
+    while i < units.len() {
+        let unit = units[i];
+        i += 1;
+        if starter < kept && (starter + 1 == kept || last < unit.class) {
+            if let Some(composite) = compose(units[starter].c, unit.c) {
+                units[starter] = Unit { c: composite, class: 0 };
+                continue;
+            }
+        }
+        if unit.class == 0 {
+            starter = kept;
+        }
+        last = unit.class;
+        units[kept] = unit;
+        kept += 1;
+    }
+    units.truncate(kept);
+}

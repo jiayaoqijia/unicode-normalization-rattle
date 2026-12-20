@@ -1,0 +1,352 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A walk over all rows of a packed table. If it finds nothing wrong, the table says what the definition says.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, decomposition, hangul_composite, is_second, is_syllable, jamo,
+    starts_with_second
+from Rattle.unicode_normalization.specs.Laws.Lookup use
+    canonical_tree, class_tree, compatible_tree, fast_class, fast_class_is, fast_composite, fast_composite_is,
+    fast_decomposition, fast_decomposition_is, fast_firsts, fast_mapped, fast_second, fast_second_is, second_tree
+from Rattle.unicode_normalization.specs.Data use canonical, classes, compatible, compositions
+from Rattle.unicode_normalization.specs.Laws.Tables use composed, composed_is, with_slow
+from Rattle.unicode_normalization.specs.Laws.Trees use free_is, is_free
+from Rattle.unicode_normalization.specs.Rows use IsTable, Says, flag, halves, is_kept, joins, starts_with_mark
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub same : Bool → Bool → Bool
+same a b = cond a b (not b)
+
+same_means : (a b : Bool) → same a b ≡ true → a ≡ b
+same_means true _ is = sym is
+same_means false false _ = refl
+same_means false true is = is
+
+mod _ (class : ℕ → ℕ) (parts : Bool → ℕ → List ℕ) (pair : ℕ → ℕ → Option ℕ) (second : ℕ → Bool) where
+  abbrev pub first_marks : List ℕ → Bool
+  first_marks [] = false
+  first_marks (c ∷ _) = not (eqb (class c) 0)
+
+  abbrev pub first_seconds : List ℕ → Bool
+  first_seconds [] = false
+  first_seconds (c ∷ _) = second c
+
+  abbrev pub is_row : Bool → (pool : List ℕ) (c row : ℕ) → Bool
+  is_row k pool c row = with_parts (parts k c) (text_eq (parts k c) [ c ]) (text_eq (composed class parts pair second (parts k c)) [ c ])
+    where
+      with_parts : List ℕ → (whole kept : Bool) → Bool
+      with_parts ds whole kept =
+          eqb (row % 256) (class c) && same (eqb (row / 256 % 64) 0) whole && same (flag row 0x2000) (is_syllable c)
+            && (is_syllable c || whole
+              || (leb (row / 0x40000 + row / 256 % 32) (length pool)
+                && text_eq (take (row / 256 % 32) (drop (row / 0x40000) pool)) ds))
+            && same (flag row 0x4000) (first_marks ds || first_seconds ds) && same (flag row 0x8000) (not kept)
+            && same (flag row 0x10000) (kept && first_seconds ds) && same (flag row 0x20000) (first_marks ds)
+
+  abbrev pub are_rows : Bool → (pool : List ℕ) (from : ℕ) → List ℕ → Bool
+  are_rows _ _ _ [] = true
+  are_rows k pool from (row ∷ rest) = is_row k pool from row && are_rows k pool (suc from) rest
+
+  -- The first block is for characters that nothing happens to, which `blank` has to find out.
+  abbrev pub walk : Bool → (rows : List ℕ) (pool : List ℕ) (blank : ℕ → Bool) (from : ℕ) (index : List ℕ) → Bool
+  walk _ _ _ _ _ [] = true
+  walk k rows pool blank from (t ∷ index) =
+      cond (eqb t 0) (blank from) (fine (take 64 (drop (t * 64) rows))) && walk k rows pool blank (from + 64) index
+    where
+      fine : List ℕ → Bool
+      fine block = eqb (length block) 64 && are_rows k pool from block
+
+-- ---- Characters that nothing happens to
+
+pub record IsPlain (k : Bool) (c : ℕ) : Type 0 where
+  pub starter : ccc c ≡ 0
+  pub syllable : is_syllable c ≡ false
+  pub atom : decomposition k c ≡ [ c ]
+  pub alone : is_second c ≡ false
+
+-- None of the lists has a character from `from` on and below `to`.
+unfoldable pub blank : Bool → (from to : ℕ) → Bool
+blank k from to =
+    is_free (λ it. it.0) (λ it. it.1) (λ it. it.2) from to class_tree
+      && is_free (λ it. it.0) (λ it. it.0) (λ it. it.1) from to canonical_tree
+      && (not k || is_free (λ it. it.0) (λ it. it.0) (λ it. it.1) from to compatible_tree)
+      && is_free (λ it. it.0) (λ it. it.0) (λ _. true) from to second_tree && (leb to 0x1161 || leb 0x11C3 from)
+      && (leb to 0xAC00 || leb 0xD7A4 from)
+
+not_in : (from to c : ℕ) → leb to 0xAC00 || leb 0xD7A4 from ≡ true → from ≤ c → c < to → is_syllable c ≡ false
+unfolding is_syllable
+not_in from to c is after before = grind only (is, after, before)
+
+atom_when : (k : Bool) (from to c : ℕ) → blank k from to ≡ true → is_syllable c ≡ false → from ≤ c → c < to →
+    fast_decomposition k c ≡ [ c ]
+unfolding blank fast_decomposition fast_mapped
+atom_when false from to c is isn't after before =
+    rw isn't
+      (free_is (λ it. it.0) (λ it. it.0) (λ it. it.1) canonical_tree from to c [ c ] (grind_qf only is) after before)
+atom_when true from to c is isn't after before =
+    free_is (λ it. it.0) (λ it. it.0) (λ it. it.1) compatible_tree from to c
+      (cond (is_syllable c) (jamo c) (fast_mapped canonical_tree c [ c ])) (grind_qf only is) after before
+    ∙ rw isn't
+        (free_is (λ it. it.0) (λ it. it.0) (λ it. it.1) canonical_tree from to c [ c ] (grind_qf only is) after before)
+
+class_when : (from to c : ℕ) → is_free (λ it. it.0) (λ it. it.1) (λ it. it.2) from to class_tree ≡ true →
+    from ≤ c → c < to → fast_class c ≡ 0
+unfolding fast_class
+class_when from to c is after before =
+    free_is (λ it. it.0) (λ it. it.1) (λ it. it.2) class_tree from to c 0 is after before
+
+pub second_when : (from to c : ℕ) → is_free (λ it. it.0) (λ it. it.0) (λ _. true) from to second_tree ≡ true →
+    leb to 0x1161 || leb 0x11C3 from ≡ true → from ≤ c → c < to → fast_second c ≡ false
+unfolding fast_second
+second_when from to c is no_jamo after before =
+    let no_vowel : leb 0x1161 c && ltb c 0x1176 ≡ false = grind only (no_jamo, after, before) in
+    let no_consonant : ltb 0x11A7 c && ltb c 0x11C3 ≡ false = grind only (no_jamo, after, before) in
+    rw (no_vowel, no_consonant)
+      (free_is (λ it. it.0) (λ it. it.0) (λ _. true) second_tree from to c false is after before)
+
+pub blank-plain : (k : Bool) (from to c : ℕ) → blank k from to ≡ true → from ≤ c → c < to → IsPlain k c
+unfolding blank
+blank-plain k from to c is after before =
+    let isn't : is_syllable c ≡ false = not_in from to c (grind_qf only is) after before in
+    record {
+      starter = sym (fast_class_is c) ∙ class_when from to c (grind_qf only is) after before;
+      syllable = isn't;
+      atom = sym (fast_decomposition_is k c) ∙ atom_when k from to c is isn't after before;
+      alone = sym (fast_second_is c) ∙ second_when from to c (grind_qf only is) (grind_qf only is) after before;
+    }
+
+compose-one : (c : ℕ) → compose [ c ] ≡ [ c ]
+unfolding compose compose_after
+compose-one c = grind_qf
+
+pub plain-kept : (k : Bool) (c : ℕ) → IsPlain k c → is_kept k c ≡ true
+unfolding is_kept
+plain-kept k c plain = (text_eq-eq (compose (decomposition k c)) [ c ]).1 (ap compose plain.atom ∙ compose-one c)
+
+pub plain-says : (k : Bool) (pool : List ℕ) (c : ℕ) → IsPlain k c → Says k pool c 0
+unfolding joins is_kept starts_with_mark starts_with_second
+plain-says k pool c plain =
+    let whole : text_eq (decomposition k c) [ c ] ≡ true = (text_eq-eq (decomposition k c) [ c ]).1 plain.atom in
+    let kept : text_eq (compose (decomposition k c)) [ c ] ≡ true =
+      (text_eq-eq (compose (decomposition k c)) [ c ]).1 (ap compose plain.atom ∙ compose-one c) in
+    record {
+      class = sym plain.starter;
+      whole = sym whole;
+      syllable = sym plain.syllable;
+      parts = λ _ other. absurd (cc only (whole, other));
+      joined = rw (plain.atom, plain.starter, plain.alone) refl;
+      changed = rw kept refl;
+      maybe = rw (kept, plain.atom, plain.alone) refl;
+      mark = rw (plain.atom, plain.starter) refl;
+    }
+
+-- ---- What the walk means
+
+first_marks_is : (text : List ℕ) → first_marks ccc decomposition composite is_second text ≡ starts_with_mark text
+unfolding starts_with_mark
+first_marks_is [] = refl
+first_marks_is (_ ∷ _) = refl
+
+first_seconds_is : (text : List ℕ) →
+    first_seconds ccc decomposition composite is_second text ≡ starts_with_second text
+unfolding starts_with_second
+first_seconds_is [] = refl
+first_seconds_is (_ ∷ _) = refl
+
+row-says : (k : Bool) (pool : List ℕ) (c row : ℕ) →
+    is_row ccc decomposition composite is_second k pool c row ≡ true → Says k pool c row
+unfolding joins is_kept
+row-says k pool c row is =
+    let ds = decomposition k c in
+    let whole = text_eq ds [ c ] in
+    let kept = text_eq (composed ccc decomposition composite is_second ds) [ c ] in
+    let marks = first_marks ccc decomposition composite is_second ds in
+    let seconds = first_seconds ccc decomposition composite is_second ds in
+    let marks_are : marks ≡ starts_with_mark ds = first_marks_is ds in
+    let seconds_are : seconds ≡ starts_with_second ds = first_seconds_is ds in
+    let kept_is : kept ≡ text_eq (compose ds) [ c ] = ap (λ it. text_eq it [ c ]) (composed_is ds) in
+    let a : eqb (row % 256) (ccc c) ≡ true = grind_qf only is in
+    let b : same (eqb (row / 256 % 64) 0) whole ≡ true = grind_qf only is in
+    let d : same (flag row 0x2000) (is_syllable c) ≡ true = grind_qf only is in
+    let e : is_syllable c || whole
+          || (leb (row / 0x40000 + row / 256 % 32) (length pool)
+            && text_eq (take (row / 256 % 32) (drop (row / 0x40000) pool)) ds) ≡ true
+      = grind_qf only is in
+    let f : same (flag row 0x4000) (marks || seconds) ≡ true = grind_qf only is in
+    let g : same (flag row 0x8000) (not kept) ≡ true = grind_qf only is in
+    let h : same (flag row 0x10000) (kept && seconds) ≡ true = grind_qf only is in
+    let i : same (flag row 0x20000) marks ≡ true = grind_qf only is in
+    record {
+      class = grind only a;
+      whole = same_means (eqb (row / 256 % 64) 0) whole b;
+      syllable = same_means (flag row 0x2000) (is_syllable c) d;
+      parts = λ isn't other.
+        let sizes : leb (row / 0x40000 + row / 256 % 32) (length pool) ≡ true = grind_qf only (e, isn't, other) in
+        (grind only sizes,
+        (text_eq-eq (take (row / 256 % 32) (drop (row / 0x40000) pool)) ds).0 (grind_qf only (e, isn't, other)));
+      joined = same_means (flag row 0x4000) (marks || seconds) f ∙ rw (marks_are, seconds_are) refl;
+      changed = same_means (flag row 0x8000) (not kept) g ∙ ap not kept_is;
+      maybe = same_means (flag row 0x10000) (kept && seconds) h ∙ rw (kept_is, seconds_are) refl;
+      mark = same_means (flag row 0x20000) marks i ∙ marks_are;
+    }
+
+pub at_drop : (n : ℕ) (list : List ℕ) (i : ℕ) → get_elem? (drop n list) i ≡ get_elem? list (n + i)
+at_drop zero list i = ap (get_elem? list) omega
+at_drop (suc n) [] i = refl
+at_drop (suc n) (x ∷ list) i = at_drop n list i ∙ ap (get_elem? (x ∷ list)) {x = suc (n + i)} {y = suc n + i} omega
+
+pub at_take : (n : ℕ) (list : List ℕ) (i : ℕ) → i < n → get_elem? (take n list) i ≡ get_elem? list i
+at_take zero _ _ less = absurd (omega less)
+at_take (suc n) [] _ _ = refl
+at_take (suc n) (x ∷ list) zero _ = refl
+at_take (suc n) (x ∷ list) (suc i) less = at_take n list i (omega less)
+
+rows_at : (k : Bool) (pool block : List ℕ) (from i : ℕ) →
+    are_rows ccc decomposition composite is_second k pool from block ≡ true → i < length block →
+    (row : ℕ) × (get_elem? block i ≡ some row) × Says k pool (from + i) row
+rows_at _ _ [] _ _ _ less = absurd (omega less)
+rows_at k pool (row ∷ block) from zero fine _ =
+    (row, refl, subst (λ c. Says k pool c row) omega (row-says k pool from row (grind_qf only fine)))
+rows_at k pool (row ∷ block) from (suc i) fine less =
+    let it = rows_at k pool block (suc from) i (grind_qf only fine) (omega less) in
+    (it.0, it.1, subst (λ c. Says k pool c it.0) omega it.2)
+
+-- The rows of the first block are all 0.
+abbrev pub zeros : List ℕ → Bool
+zeros [] = true
+zeros (row ∷ rest) = eqb row 0 && zeros rest
+
+zeros_at : (list : List ℕ) (i : ℕ) → zeros list ≡ true → i < length list → get_elem? list i ≡ some 0
+zeros_at [] _ _ less = absurd (omega less)
+zeros_at (row ∷ list) zero are _ = ap some (grind only are)
+zeros_at (row ∷ list) (suc i) are less = zeros_at list i (grind_qf only are) (omega less)
+
+pub walk_at : (k : Bool) (rows pool index : List ℕ) (from i j : ℕ) →
+    walk ccc decomposition composite is_second k rows pool (λ from. blank k from (from + 64)) from index ≡ true →
+    eqb (length (take 64 rows)) 64 && zeros (take 64 rows) ≡ true → i < length index → j < 64 →
+    (t : ℕ) × (row : ℕ) × (get_elem? index i ≡ some t) × (get_elem? rows (t * 64 + j) ≡ some row)
+      × Says k pool (from + 64 * i + j) row
+walk_at _ _ _ [] _ _ _ _ _ less _ = absurd (omega less)
+walk_at k rows pool (t ∷ index) from (suc i) j fine first less in_block =
+    let (u, row, at_index, at_rows, says) =
+      walk_at k rows pool index (from + 64) i j (grind_qf only fine) first (omega less) in_block in
+    (u, row, at_index, at_rows, subst (λ c. Says k pool c row) omega says)
+walk_at k rows pool (t ∷ index) from zero j fine first _ in_block = go (eqb t 0) refl
+  where
+    go : (z : Bool) → eqb t 0 ≡ z →
+        (u : ℕ) × (row : ℕ) × (some t ≡ some u) × (get_elem? rows (u * 64 + j) ≡ some row)
+          × Says k pool (from + 64 * 0 + j) row
+    go true is =
+        let zero_t : t ≡ 0 = grind only is in
+        let empty : blank k from (from + 64) ≡ true = grind_qf only (fine, is) in
+        let size : length (take 64 rows) ≡ 64 = grind only first in
+        (t, 0, refl,
+        ap (get_elem? rows) (omega only zero_t) ∙ sym (at_take 64 rows j in_block)
+        ∙ zeros_at (take 64 rows) j (grind_qf only first) (omega only (size, in_block)),
+        subst (λ c. Says k pool c 0) omega
+          (plain-says k pool (from + j)
+            (blank-plain k from (from + 64) (from + j) empty omega (omega only in_block))))
+    go false isn't =
+        let here : eqb (length (take 64 (drop (t * 64) rows))) 64
+              && are_rows ccc decomposition composite is_second k pool from (take 64 (drop (t * 64) rows)) ≡ true
+          = grind_qf only (fine, isn't) in
+        let size : length (take 64 (drop (t * 64) rows)) ≡ 64 = grind only here in
+        let it =
+          rows_at k pool (take 64 (drop (t * 64) rows)) from j (grind_qf only here) (omega only (size, in_block)) in
+        (t, it.0, refl,
+        sym (at_take 64 (drop (t * 64) rows) j in_block ∙ at_drop (t * 64) rows j) ∙ it.1,
+        subst (λ c. Says k pool c it.0) omega it.2)
+
+pub walk-table : (k : Bool) (rows pool index : List ℕ) →
+    walk fast_class fast_decomposition fast_composite fast_second k rows pool (λ from. blank k from (from + 64)) 0 index
+      ≡ true →
+    eqb (length (take 64 rows)) 64 && zeros (take 64 rows) ≡ true → length index ≡ 3072 → IsTable k index rows pool
+walk-table k rows pool index fine first size c low =
+    let fine_slow =
+      sym (with_slow λ a b d e. walk a b d e k rows pool (λ from. blank k from (from + 64)) 0 index) ∙ fine in
+    let (t, row, at_index, at_rows, says) =
+      walk_at k rows pool index 0 (c / 64) (c % 64) fine_slow first (omega (size, low)) omega in
+    (t, row, at_index, at_rows, subst (λ c. Says k pool c row) omega says)
+
+-- The row at `at`, from the number of the code's table that holds it.
+pub halves_at : (pairs : List ℕ) (at row : ℕ) → get_elem? (halves pairs) at ≡ some row →
+    (pair : ℕ) × (get_elem? pairs (at / 2) ≡ some pair)
+      × (row ≡ cond (eqb (at % 2) 0) (pair % 2 ^ 32) (pair / 2 ^ 32))
+halves_at [] _ _ is = absurd (cc only is)
+halves_at (pair ∷ _) zero row is = (pair, refl, cc only is)
+halves_at (pair ∷ _) (suc zero) row is = (pair, refl, cc only is)
+halves_at (pair ∷ pairs) (suc (suc at)) row is =
+    let (found, at_pairs, row_is) = halves_at pairs at row is in
+    let half : suc (suc at) / 2 ≡ suc (at / 2) = omega in
+    let rest : suc (suc at) % 2 ≡ at % 2 = omega in
+    (found, ap (get_elem? (pair ∷ pairs)) half ∙ at_pairs,
+    row_is ∙ ap (λ it. cond (eqb it 0) (found % 2 ^ 32) (found / 2 ^ 32)) (sym rest))
+
+-- ---- Characters that the code passes over without a look at the tables
+
+beyond : (k : Bool) → blank k 0x30000 0x110000 ≡ true
+unfolding class_tree canonical_tree compatible_tree second_tree classes canonical compatible compositions blank
+beyond false = refl
+beyond true = refl
+
+pub beyond-plain : (k : Bool) (c : ℕ) → 0x30000 ≤ c → c < 0x110000 → IsPlain k c
+beyond-plain k c = blank-plain k 0x30000 0x110000 c (beyond k)
+
+low : (k : Bool) → blank k 0 0xA0 ≡ true
+unfolding class_tree canonical_tree compatible_tree second_tree classes canonical compatible compositions blank
+low false = refl
+low true = refl
+
+-- All of ASCII is below this too.
+pub low-plain : (k : Bool) (c : ℕ) → c < 0xA0 → IsPlain k c
+low-plain k c = blank-plain k 0 0xA0 c (low k) omega
+
+-- ---- Characters that begin a segment of their own
+
+mod _ (class : ℕ → ℕ) (parts : Bool → ℕ → List ℕ) (pair : ℕ → ℕ → Option ℕ) (second : ℕ → Bool) where
+  abbrev pub all_apart : Bool → (from count : ℕ) → Bool
+  all_apart _ _ zero = true
+  all_apart k from (suc count) =
+      not (first_marks class parts pair second (parts k from) || first_seconds class parts pair second (parts k from))
+        && all_apart k (suc from) count
+
+apart_low : (k : Bool) → all_apart fast_class fast_decomposition fast_composite fast_second k 0 0x300 ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+apart_low false = refl
+apart_low true = refl
+
+apart_at : (k : Bool) (count from c : ℕ) → all_apart ccc decomposition composite is_second k from count ≡ true →
+    from ≤ c → c < from + count → joins k c ≡ false
+unfolding joins
+apart_at _ zero from c _ after before = absurd (omega only (after, before))
+apart_at k (suc count) from c apart after before =
+    go omega (apart_at k count (suc from) c (grind_qf only apart))
+  where
+    go : (from ≡ c) ⊎ (suc from ≤ c) → (suc from ≤ c → c < suc from + count → joins k c ≡ false) → joins k c ≡ false
+    go (inl same) _ =
+        let here : not (first_marks ccc decomposition composite is_second (decomposition k from)
+              || first_seconds ccc decomposition composite is_second (decomposition k from)) ≡ true
+          = grind_qf only apart in
+        let both : first_marks ccc decomposition composite is_second (decomposition k from)
+              || first_seconds ccc decomposition composite is_second (decomposition k from) ≡ false
+          = grind_qf only here in
+        subst (λ c. starts_with_mark (decomposition k c) || starts_with_second (decomposition k c) ≡ false) same
+          (rw (first_marks_is (decomposition k from), first_seconds_is (decomposition k from)) at both)
+    go (inr less) later = later less (omega only (after, before, less))
+
+-- Below U+0300, no decomposition begins with a mark, or with a character that composes with one before it.
+pub low-apart : (k : Bool) (c : ℕ) → c < 0x300 → joins k c ≡ false
+low-apart k c less =
+    apart_at k 0x300 0 c
+      (sym (with_slow λ a b d e. all_apart a b d e k 0 0x300) ∙ apart_low k) omega (omega only less)

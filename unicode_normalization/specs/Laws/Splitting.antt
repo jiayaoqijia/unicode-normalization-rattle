@@ -1,0 +1,113 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Where a text can be cut: before a character that nothing can move past, and that composes with nothing before it.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, composite_in, decompose, decomposition, hangul_composite, has_second,
+    is_blocked, is_second, listed_composite, order
+from Rattle.unicode_normalization.specs.Data use compositions
+from Rattle.unicode_normalization.specs.Laws.Composing use Step, composes, starts, stays, step
+from Rattle.unicode_normalization.specs.Laws.Ordering use order-split, starter_stays
+from Rattle.unicode_normalization.specs.Laws.Recomposing use decompose-append
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A character that isn't the second one of any composition
+
+listed_none : (groups : List (ℕ × List (ℕ × ℕ))) (a b : ℕ) → has_second groups b ≡ false →
+    listed_composite groups a b ≡ none
+listed_none [] _ _ _ = refl
+listed_none (group ∷ rest) a b alone = grind_qf (listed_none rest a b)
+
+hangul_none : (a b : ℕ) → leb 0x1161 b && ltb b 0x1176 ≡ false → ltb 0x11A7 b && ltb b 0x11C3 ≡ false →
+    hangul_composite a b ≡ none
+unfolding hangul_composite
+hangul_none a b no_vowel no_consonant = grind_qf
+
+pub no_composite : (a b : ℕ) → is_second b ≡ false → composite a b ≡ none
+unfolding composite is_second
+no_composite a b alone =
+    rw (hangul_none a b (grind_qf only alone) (grind_qf only alone)) (listed_none compositions a b (grind_qf only alone))
+
+-- ---- Composition
+
+after-split : (l : ℕ) (between x : List ℕ) (d : ℕ) (y : List ℕ) → ccc d ≡ 0 → is_second d ≡ false →
+    compose_after l between (x ++ d ∷ y) ≡ compose_after l between x ++ compose_after d [] y
+unfolding compose_after
+after-split l between [] d y zero alone = go (step l between d)
+  where
+    go : Step l between d → compose_after l between (d ∷ y) ≡ l ∷ between ++ compose_after d [] y
+    go (composes p _ found _) = absurd (cc only (found, no_composite l d alone))
+    go (starts _ _ next) = next y
+    go (stays _ more _) = absurd (grind only (zero, more))
+after-split l between (c ∷ x) d y zero alone =
+    go (step l between c) (λ p. after-split p between x d y zero alone) (after-split c [] x d y zero alone)
+      (after-split l (between ++ [ c ]) x d y zero alone)
+  where
+    go : Step l between c →
+        ((p : ℕ) → compose_after p between (x ++ d ∷ y) ≡ compose_after p between x ++ compose_after d [] y) →
+        compose_after c [] (x ++ d ∷ y) ≡ compose_after c [] x ++ compose_after d [] y →
+        compose_after l (between ++ [ c ]) (x ++ d ∷ y)
+          ≡ compose_after l (between ++ [ c ]) x ++ compose_after d [] y →
+        compose_after l between (c ∷ x ++ d ∷ y) ≡ compose_after l between (c ∷ x) ++ compose_after d [] y
+    go (composes p _ _ next) with_p _ _ =
+        next (x ++ d ∷ y) ∙ with_p p ∙ ap (λ it. it ++ compose_after d [] y) (sym (next x))
+    go (starts _ _ next) _ with_c _ =
+        next (x ++ d ∷ y)
+        ∙ ap (λ it. l ∷ between ++ it) with_c
+        ∙ ap (λ it. l ∷ it) (sym (append_assoc between (compose_after c [] x) (compose_after d [] y)))
+        ∙ ap (λ it. it ++ compose_after d [] y) (sym (next x))
+    go (stays _ _ next) _ _ later =
+        next (x ++ d ∷ y) ∙ later ∙ ap (λ it. it ++ compose_after d [] y) (sym (next x))
+
+pub compose-starter : (d : ℕ) (y : List ℕ) → ccc d ≡ 0 → compose (d ∷ y) ≡ compose_after d [] y
+unfolding compose
+compose-starter d y zero = rw zero refl
+
+pub compose-split : (x : List ℕ) (d : ℕ) (y : List ℕ) → ccc d ≡ 0 → is_second d ≡ false →
+    compose (x ++ d ∷ y) ≡ compose x ++ compose (d ∷ y)
+unfolding compose
+compose-split [] _ _ _ _ = refl
+compose-split (c ∷ x) d y zero alone = go (eqb (ccc c) 0) (compose-split x d y zero alone)
+  where
+    go : (z : Bool) → compose (x ++ d ∷ y) ≡ compose x ++ compose (d ∷ y) →
+        cond z (compose_after c [] (x ++ d ∷ y)) (c ∷ compose (x ++ d ∷ y))
+          ≡ cond z (compose_after c [] x) (c ∷ compose x) ++ compose (d ∷ y)
+    go true _ =
+        after-split c [] x d y zero alone
+        ∙ ap (λ it. compose_after c [] x ++ it) (sym (compose-starter d y zero))
+    go false later = ap (λ it. c ∷ it) later
+
+-- ---- The whole forms
+
+-- The character's decomposition starts with a starter.
+pub decomposed_split : (k : Bool) (a : List ℕ) (c : ℕ) (b : List ℕ) (d : ℕ) (rest : List ℕ) →
+    decomposition k c ≡ d ∷ rest → ccc d ≡ 0 →
+    order (decompose k (a ++ c ∷ b)) ≡ order (decompose k a) ++ order (decompose k (c ∷ b))
+unfolding decompose
+decomposed_split k a c b d rest is zero =
+    ap order (decompose-append k a (c ∷ b) ∙ ap (λ it. decompose k a ++ (it ++ decompose k b)) is)
+    ∙ order-split (decompose k a) d (rest ++ decompose k b) zero
+    ∙ ap (λ it. order (decompose k a) ++ order (it ++ decompose k b)) (sym is)
+
+starting : (k : Bool) (c : ℕ) (b : List ℕ) (d : ℕ) (rest : List ℕ) → decomposition k c ≡ d ∷ rest → ccc d ≡ 0 →
+    order (decompose k (c ∷ b)) ≡ d ∷ order (rest ++ decompose k b)
+unfolding decompose order
+starting k c b d rest is zero =
+    ap (λ it. order (it ++ decompose k b)) is ∙ starter_stays d (order (rest ++ decompose k b)) zero
+
+-- That starter is no second character either.
+pub composed_split : (k : Bool) (a : List ℕ) (c : ℕ) (b : List ℕ) (d : ℕ) (rest : List ℕ) →
+    decomposition k c ≡ d ∷ rest → ccc d ≡ 0 → is_second d ≡ false →
+    compose (order (decompose k (a ++ c ∷ b)))
+      ≡ compose (order (decompose k a)) ++ compose (order (decompose k (c ∷ b)))
+composed_split k a c b d rest is zero alone =
+    let start : order (decompose k (c ∷ b)) ≡ d ∷ order (rest ++ decompose k b) = starting k c b d rest is zero in
+    ap compose (decomposed_split k a c b d rest is zero ∙ ap (λ it. order (decompose k a) ++ it) start)
+    ∙ compose-split (order (decompose k a)) d (order (rest ++ decompose k b)) zero alone
+    ∙ ap (λ it. compose (order (decompose k a)) ++ compose it) (sym start)

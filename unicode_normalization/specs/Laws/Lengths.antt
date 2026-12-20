@@ -1,0 +1,70 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How long a normalized text can be.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, decompose, decomposition, form, is_reorderable, order, put
+from Rattle.unicode_normalization.specs.Laws.Composing use Step, composes, starts, stays, step
+from Rattle.unicode_normalization.specs.Laws.Quick use composed_is, decomposed_is
+from Rattle.unicode_normalization.specs.Laws.Tables use facts
+from native.Bool use eqb
+from native.List use length, length-append, lengths
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+put-length : (c : ℕ) (text : List ℕ) → length (put c text) ≡ 1 + length text
+unfolding put
+put-length _ [] = refl
+put-length c (d ∷ text) = go (is_reorderable c d) (put-length c text)
+  where
+    go : (b : Bool) → length (put c text) ≡ 1 + length text →
+        length (cond b (d ∷ put c text) (c ∷ d ∷ text)) ≡ 1 + length (d ∷ text)
+    go true later = grind only (lengths, later)
+    go false _ = grind only lengths
+
+pub order-length : (text : List ℕ) → length (order text) ≡ length text
+unfolding order
+order-length [] = refl
+order-length (c ∷ text) = grind only (put-length c (order text), order-length text, lengths)
+
+after_shrinks : (l : ℕ) (between text : List ℕ) →
+    length (compose_after l between text) ≤ 1 + length between + length text
+unfolding compose_after
+after_shrinks l between [] = grind only lengths
+after_shrinks l between (c ∷ text) =
+    go (step l between c) (λ p. after_shrinks p between text) (after_shrinks c [] text)
+      (after_shrinks l (between ++ [ c ]) text)
+  where
+    go : Step l between c → ((p : ℕ) → length (compose_after p between text) ≤ 1 + length between + length text) →
+        length (compose_after c [] text) ≤ 1 + length text →
+        length (compose_after l (between ++ [ c ]) text) ≤ 1 + length (between ++ [ c ]) + length text →
+        length (compose_after l between (c ∷ text)) ≤ 1 + length between + length (c ∷ text)
+    go (composes p _ _ next) with_p _ _ = rw (next text) (grind only (lengths, with_p p))
+    go (starts _ _ next) _ with_c _ = rw (next text) (grind only (lengths, with_c))
+    go (stays _ _ next) _ _ later = rw (next text) (grind only (lengths, later))
+
+pub compose_shrinks : (text : List ℕ) → length (compose text) ≤ length text
+unfolding compose
+compose_shrinks [] = omega
+compose_shrinks (c ∷ text) = go (eqb (ccc c) 0) (compose_shrinks text)
+  where
+    go : (z : Bool) → length (compose text) ≤ length text →
+        length (cond z (compose_after c [] text) (c ∷ compose text)) ≤ length (c ∷ text)
+    go true _ = grind only (after_shrinks c [] text, lengths)
+    go false later = grind only (later, lengths)
+
+pub decompose_grows : (k : Bool) (text : List ℕ) → length (decompose k text) ≤ 18 * length text
+unfolding decompose
+decompose_grows _ [] = omega
+decompose_grows k (c ∷ text) =
+    omega ((facts k).short c, decompose_grows k text, length-append (decomposition k c) (decompose k text))
+
+pub form_grows : (k composed : Bool) (text : List ℕ) → length (form k composed text) ≤ 18 * length text
+form_grows k false text =
+    rw (decomposed_is k text) (omega (order-length (decompose k text), decompose_grows k text))
+form_grows k true text =
+    rw (composed_is k text)
+      (omega (compose_shrinks (order (decompose k text)), order-length (decompose k text), decompose_grows k text))

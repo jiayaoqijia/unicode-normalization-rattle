@@ -1,0 +1,255 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The iterators that give a text in a normalization form.
+
+use std::marker::Model;
+
+use crate::segment::{Unit, compose_all, decompose_into, order};
+use crate::table::{Table, canonical, compatible};
+
+ghost { from Rattle.unicode_normalization.specs.Iterating use Ends, Normalizes, Progress, Reading, optional, started };
+ghost { from Rattle.unicode_normalization.specs.Laws.Steps use Gathers, Reaches, Segments, shrinking };
+ghost { from native.List use drop };
+
+/// The source, with room to put one character back.
+#[derive(Drop)]
+struct Reader<I: Drop> {
+    source: I,
+    has_ended: bool,
+    unread: Option<char>,
+}
+
+impl<I: Drop> Model for Reader<I> {
+    ghost Value = { Reading I };
+    ghost Reader = {
+        λ source has_ended unread. record { source = source; has_ended = has_ended; unread = unread }
+    };
+}
+
+impl<I: Iterator<Item = char> + Drop> Reader<I> {
+    #[inline(always)]
+    #[partial]
+    #[never_panics]
+    fn read(&mut self) -> Option<char>
+        ensures { Reaches I-Iterator.next_gives self.old result self.new }
+        total_if { Ends I-Iterator.remaining (I-Iterator.next-total_if this-call) self.old }
+    {
+        if let Some(c) = self.unread {
+            self.unread = None;
+            return Some(c);
+        }
+        if self.has_ended {
+            return None;
+        }
+        let item = self.source.next();
+        if item.is_none() {
+            self.has_ended = true;
+        }
+        item
+    }
+
+    /// Decomposes the character and all after it that belong to the same segment.
+    #[inline(always)]
+    #[partial]
+    #[never_panics]
+    fn gather(&mut self, units: &mut Vec<Unit>, table: Table, composed: bool, c: char)
+        ensures { Gathers I-Iterator.next_gives table composed c self.old units.new self.new }
+        total_if { Ends I-Iterator.remaining (I-Iterator.next-total_if this-call) self.old }
+    {
+        units.clear();
+        decompose_into(units, table, c);
+        while let Some(next) = self.read() {
+            let row = table.row(next);
+            let goes_on = if composed { row.joins() } else { row.starts_with_mark() };
+            if !goes_on {
+                self.unread = Some(next);
+                return;
+            }
+            decompose_into(units, table, next);
+        }
+    }
+}
+
+/// What both iterators are made of. The characters from `at` on are to be given before anything else is read.
+#[derive(Drop)]
+struct State<I: Drop> {
+    reader: Reader<I>,
+    table: Table,
+    units: Vec<Unit>,
+    at: usize,
+}
+
+impl<I: Drop> Model for State<I> {
+    ghost Value = { Progress I };
+    ghost State = {
+        λ reader table units at. record { compatible = table; reading = reader; ready = drop at units }
+    };
+}
+
+impl<I: Iterator<Item = char> + Drop> State<I> {
+    #[inline]
+    fn new(table: Table, source: I) -> State<I>
+        ensures { result ≡ started table source }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        State { reader: Reader { source, has_ended: false, unread: None }, table, units: Vec::new(), at: 0 }
+    }
+
+    #[inline(always)]
+    fn give(&mut self) -> Option<char>
+        ensures rest { (self.new.compatible ≡ self.old.compatible) × (self.new.reading ≡ self.old.reading) }
+        ensures given { self.old.ready ≡ optional result ++ self.new.ready }
+        ensures none { result ≡ None → self.old.ready ≡ [] }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        if self.at < self.units.len() {
+            let c = self.units[self.at].c;
+            self.at += 1;
+            Some(c)
+        } else {
+            None
+        }
+    }
+
+    /// Reads the rest of the segment that the character begins, and gives the first character of its form.
+    #[partial]
+    #[never_panics]
+    fn segment(&mut self, composed: bool, c: char) -> Option<char>
+        ensures { Segments I-Iterator.next_gives composed c self.old result self.new }
+        total_if { Ends I-Iterator.remaining (I-Iterator.next-total_if this-call) self.old.reading }
+    {
+        self.at = 0;
+        self.reader.gather(&mut self.units, self.table, composed, c);
+        order(&mut self.units);
+        if composed {
+            compose_all(&mut self.units);
+        }
+        self.give()
+    }
+}
+
+/// The characters of a decomposed form, NFD or NFKD.
+#[derive(Drop)]
+pub struct Decompositions<I: Drop> {
+    state: State<I>,
+}
+
+impl<I: Drop> Model for Decompositions<I> {
+    ghost Value = { Progress I };
+    ghost Decompositions = { λ state. state };
+}
+
+impl<I: Iterator<Item = char> + Drop> Decompositions<I> {
+    #[inline]
+    pub fn new_canonical(iter: I) -> Decompositions<I>
+        ensures { result ≡ started false iter }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        Decompositions { state: State::new(canonical(), iter) }
+    }
+
+    #[inline]
+    pub fn new_compatible(iter: I) -> Decompositions<I>
+        ensures { result ≡ started true iter }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        Decompositions { state: State::new(compatible(), iter) }
+    }
+}
+
+impl<I: Iterator<Item = char> + Drop> Iterator for Decompositions<I> {
+    type Item = char;
+
+    ghost next_gives = { Normalizes I-Iterator.next_gives false };
+    ghost remaining = { shrinking I-Iterator.remaining false };
+
+    #[inline]
+    #[partial]
+    #[never_panics]
+    fn next(&mut self) -> Option<char>
+        total_if { Ends I-Iterator.remaining (I-Iterator.next-total_if this-call) self.old.reading }
+    {
+        if let Some(c) = self.state.give() {
+            return Some(c);
+        }
+        let c = self.state.reader.read()?;
+        if (c as u32) < 0xA0 || self.state.table.row(c).is_fixed() {
+            return Some(c);
+        }
+        self.state.segment(false, c)
+    }
+}
+
+/// The characters of a composed form, NFC or NFKC.
+#[derive(Drop)]
+pub struct Recompositions<I: Drop> {
+    state: State<I>,
+}
+
+impl<I: Drop> Model for Recompositions<I> {
+    ghost Value = { Progress I };
+    ghost Recompositions = { λ state. state };
+}
+
+impl<I: Iterator<Item = char> + Drop> Recompositions<I> {
+    #[inline]
+    pub(crate) fn new(table: Table, iter: I) -> Recompositions<I>
+        ensures { result ≡ started table iter }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        Recompositions { state: State::new(table, iter) }
+    }
+
+    #[inline]
+    pub fn new_canonical(iter: I) -> Recompositions<I>
+        ensures { result ≡ started false iter }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        Recompositions { state: State::new(canonical(), iter) }
+    }
+
+    #[inline]
+    pub fn new_compatible(iter: I) -> Recompositions<I>
+        ensures { result ≡ started true iter }
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    {
+        Recompositions { state: State::new(compatible(), iter) }
+    }
+}
+
+impl<I: Iterator<Item = char> + Drop> Iterator for Recompositions<I> {
+    type Item = char;
+
+    ghost next_gives = { Normalizes I-Iterator.next_gives true };
+    ghost remaining = { shrinking I-Iterator.remaining true };
+
+    #[inline]
+    #[partial]
+    #[never_panics]
+    fn next(&mut self) -> Option<char>
+        total_if { Ends I-Iterator.remaining (I-Iterator.next-total_if this-call) self.old.reading }
+    {
+        if let Some(c) = self.state.give() {
+            return Some(c);
+        }
+        let c = self.state.reader.read()?;
+        let next = self.state.reader.read();
+        self.state.reader.unread = next;
+        let is_alone = match next {
+            None => true,
+            Some(next) => (next as u32) < 0x300 || !self.state.table.row(next).joins(),
+        };
+        if is_alone && ((c as u32) < 0xA0 || !self.state.table.row(c).is_changed()) {
+            return Some(c);
+        }
+        self.state.segment(true, c)
+    }
+}

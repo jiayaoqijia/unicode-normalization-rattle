@@ -1,0 +1,264 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a whole run of an iterator of this crate gives: the form of all that its source gave.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.List use length, length-append
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.core.specs.Text.Utf8 use IsFirst, Takes as TakesBytes
+from Rattle.core.specs.Lemmas.Traits.Iterator use yields_one_more
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, Runs, Steps, Yields, YieldsThen, begins, turns
+from Rattle.core.specs.Traits.Iterator.Results use Equates, Ties
+from Rattle.core.specs.Traits.Iterator.Drained use then_more
+from Rattle.unicode_normalization.specs use form
+from Rattle.unicode_normalization.specs.Iterating use Normalizes, Progress, Reading, Reads, Takes, optional, started
+from Rattle.unicode_normalization.specs.Laws.Steps use form-nothing, takes-append, takes-nothing
+from Rattle.unicode_normalization.specs.Laws.Texts use drains-characters, yields-characters
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {S A : Type 0} (steps : Steps {ℓ} S A) where
+  -- A drained iterator gave its items, and then `None`.
+  pub drains-split : (before : S) (ys : List A) → Drains steps before ys →
+      (p : S) × Yields steps before ys p × (after : S) × steps p none after
+  drains-split before [] (after, last) = (before, record { lower = refl }, after, last)
+  drains-split before (y ∷ ys) (next, step, rest) =
+      let (p, yields, after, last) = drains-split next ys rest in (p, (next, step, yields), after, last)
+
+mod _ {ℓ} {S : Type 0} (steps : Steps {ℓ} S ℕ) where
+  -- A source that has ended gives nothing more.
+  pub reads-ended : (a b : Reading S) (given : List ℕ) → Reads steps a given b → a.has_ended ≡ true →
+      (given ≡ []) × (b.has_ended ≡ true)
+  reads-ended a b given reads ended = go a.has_ended b.has_ended refl refl reads ended
+    where
+      go : (e1 e2 : Bool) → a.has_ended ≡ e1 → b.has_ended ≡ e2 →
+          Reads steps (record { source = a.source; has_ended = e1; unread = none }) given
+            (record { source = b.source; has_ended = e2; unread = none }) →
+          e1 ≡ true → (given ≡ []) × (b.has_ended ≡ true)
+      go true true _ is2 same _ = (same.lower.1, is2)
+      go true false _ _ wrong _ = absurd wrong.lower
+      go false _ _ _ _ isn't = absurd (cc only isn't)
+
+  -- A source read from its start, until it ended.
+  reads-drains : (source : S) (given : List ℕ) (a : Reading S) → a.has_ended ≡ true →
+      Reads steps (record { source = source; has_ended = false; unread = none }) given a → Drains steps source given
+  reads-drains source given a ended reads = go a.has_ended ended reads
+    where
+      go : (e : Bool) → e ≡ true →
+          Reads steps (record { source = source; has_ended = false; unread = none }) given
+            (record { source = a.source; has_ended = e; unread = none }) →
+          Drains steps source given
+      go true _ (next, yields, last) =
+          subst (λ xs. Drains steps source xs) (append-nil given) (then_more steps source given next [] yields (a.source, last))
+      go false isn't _ = absurd (cc only isn't)
+
+  -- After some calls of `next`, what came out and what is held is the form of what was taken, whatever follows.
+  pub yields-form : (composed : Bool) (before : Progress S) (ys : List ℕ) (p : Progress S) →
+      Yields (Normalizes steps composed) before ys p →
+      (taken : List ℕ) × Takes steps before.reading taken p.reading × (p.compatible ≡ before.compatible)
+        × ((text : List ℕ) → (p.reading.has_ended ≡ true → text ≡ []) →
+          before.ready ++ form before.compatible composed (taken ++ (optional p.reading.unread ++ text))
+            ≡ ys ++ (p.ready ++ form before.compatible composed (optional p.reading.unread ++ text)))
+  yields-form composed before [] p same =
+      subst
+        (λ q.
+          (taken : List ℕ) × Takes steps before.reading taken q.reading × (q.compatible ≡ before.compatible)
+            × ((text : List ℕ) → (q.reading.has_ended ≡ true → text ≡ []) →
+              before.ready ++ form before.compatible composed (taken ++ (optional q.reading.unread ++ text))
+                ≡ [] ++ (q.ready ++ form before.compatible composed (optional q.reading.unread ++ text))))
+        same.lower
+        ([], takes-nothing steps before.reading, refl, λ _ _. refl)
+  yields-form composed before (y ∷ ys) p (next, step, rest) =
+      let k = before.compatible in
+      let (t1, takes1, facts1) = step in
+      let same1 = facts1.lower.0 in
+      let eq1 = facts1.lower.1 in
+      let (t2, takes2, same2, eq2) = yields-form composed next ys p rest in
+      let (given2, reads2, is2) = takes2 in
+      (t1 ++ t2, takes-append steps before.reading t1 next.reading t2 p.reading takes1 takes2, same2 ∙ same1,
+      λ text ended.
+        let u_next = optional next.reading.unread in
+        let u_p = optional p.reading.unread in
+        let follows : next.reading.has_ended ≡ true → given2 ++ text ≡ [] =
+          λ e. let (none_given, still) = reads-ended next.reading p.reading given2 reads2 e in
+            rw (none_given, ended still) refl in
+        let moved : t2 ++ (u_p ++ text) ≡ u_next ++ (given2 ++ text) =
+          sym (append_assoc t2 u_p text) ∙ ap (λ it. it ++ text) (sym is2.lower) ∙ append_assoc u_next given2 text in
+        let later : next.ready ++ form k composed (t2 ++ (u_p ++ text)) ≡ ys ++ (p.ready ++ form k composed (u_p ++ text)) =
+          subst
+            (λ b. next.ready ++ form b composed (t2 ++ (u_p ++ text)) ≡ ys ++ (p.ready ++ form b composed (u_p ++ text)))
+            same1 (eq2 text ended) in
+        ap (λ it. before.ready ++ form k composed it) (append_assoc t1 t2 (u_p ++ text))
+        ∙ ap (λ it. before.ready ++ form k composed (t1 ++ it)) moved
+        ∙ eq1 (given2 ++ text) follows
+        ∙ ap (λ it. y ∷ (next.ready ++ form k composed it)) (sym moved)
+        ∙ ap (λ it. y ∷ it) later)
+
+  -- A drained iterator gave the form of all that it took.
+  pub drains-form : (composed : Bool) (before : Progress S) (ys : List ℕ) →
+      Drains (Normalizes steps composed) before ys →
+      (taken : List ℕ) × (after : Reading S) × Takes steps before.reading taken after × (after.has_ended ≡ true)
+        × (after.unread ≡ none) × (before.ready ++ form before.compatible composed taken ≡ ys)
+  drains-form composed before ys drains =
+      let k = before.compatible in
+      let (p, yields, a, last) = drains-split (Normalizes steps composed) before ys drains in
+      let (taken, takes, same, eq) = yields-form composed before ys p yields in
+      let (t3, takes3, facts3) = last in
+      let eq3 = facts3.lower.1 in
+      let (ended3, unread3, ready3) = facts3.lower.2 refl in
+      let (given3, reads3, is3) = takes3 in
+      let u_p = optional p.reading.unread in
+      let gathered : u_p ++ given3 ≡ t3 = is3.lower ∙ rw unread3 (append-nil t3) in
+      let follows : p.reading.has_ended ≡ true → given3 ≡ [] = λ e. (reads-ended p.reading a.reading given3 reads3 e).0 in
+      let held : p.ready ++ form k composed t3 ≡ [] =
+        let at_end = eq3 [] (λ _. refl) in
+        let at_end_k : p.ready ++ form p.compatible composed (t3 ++ (optional a.reading.unread ++ []))
+              ≡ [] ++ (a.ready ++ form p.compatible composed (optional a.reading.unread ++ [])) = at_end in
+        subst (λ b. p.ready ++ form b composed t3 ≡ []) same
+          (rw (unread3, ready3, append-nil t3, form-nothing p.compatible composed) at at_end_k) in
+      (taken ++ t3, a.reading, takes-append steps before.reading taken p.reading t3 a.reading takes takes3, ended3, unread3,
+      ap (λ it. before.ready ++ form k composed (taken ++ it)) (sym gathered)
+      ∙ eq given3 (λ e. follows e) ∙ ap (λ it. ys ++ (p.ready ++ form k composed it)) gathered
+      ∙ ap (λ it. ys ++ it) held ∙ append-nil ys)
+
+  -- A whole run gives the form of all that the source gave.
+  pub run-form : (composed k : Bool) (source : S) (ys : List ℕ) →
+      Drains (Normalizes steps composed) (started k source) ys →
+      (xs : List ℕ) × Drains steps source xs × (ys ≡ form k composed xs)
+  run-form composed k source ys drains =
+      let (taken, a, takes, ended, unread, eq) = drains-form composed (started k source) ys drains in
+      let (given, reads, is) = takes in
+      let same : given ≡ taken = is.lower ∙ rw unread (append-nil taken) in
+      (taken, subst (λ xs. Drains steps source xs) same (reads-drains source given a ended reads), sym eq)
+
+  -- What a run has given so far begins the form of all that the source gives.
+  pub run-prefix : (composed k : Bool) (source : S) (ys : List ℕ) (p : Progress S) →
+      Yields (Normalizes steps composed) (started k source) ys p →
+      (given : List ℕ)
+        × Reads steps (record { source = source; has_ended = false; unread = none }) given
+          (record { source = p.reading.source; has_ended = p.reading.has_ended; unread = none })
+        × ((text : List ℕ) → (p.reading.has_ended ≡ true → text ≡ []) →
+          (rest : List ℕ) × (form k composed (given ++ text) ≡ ys ++ rest))
+  run-prefix composed k source ys p yields =
+      let (taken, takes, _, eq) = yields-form composed (started k source) ys p yields in
+      let (given, reads, is) = takes in
+      (given, reads,
+      λ text ended.
+        (p.ready ++ form k composed (optional p.reading.unread ++ text),
+        ap (λ it. form k composed (it ++ text)) is.lower ∙ ap (form k composed) (append_assoc taken (optional p.reading.unread) text)
+        ∙ eq text ended))
+
+-- ---- Over the characters of a `&str`
+
+mod _ {ℓ} where
+  chars-reads : (s given : List ℕ) (a : Reading (List ℕ)) →
+      Reads (Lifted {ℓ} (TakesBytes IsFirst)) (record { source = s; has_ended = false; unread = none }) given a →
+      (x : List ℕ) × (characters_of s ≡ given ++ x) × (a.has_ended ≡ true → x ≡ [])
+  chars-reads s given a reads = go a.has_ended refl reads
+    where
+      go : (e : Bool) → a.has_ended ≡ e →
+          Reads (Lifted {ℓ} (TakesBytes IsFirst)) (record { source = s; has_ended = false; unread = none }) given
+            (record { source = a.source; has_ended = e; unread = none }) →
+          (x : List ℕ) × (characters_of s ≡ given ++ x) × (a.has_ended ≡ true → x ≡ [])
+      go false is yields =
+          let (x, found) = yields-characters s given a.source yields in
+          (x, found, λ isn't. absurd (cc only (is, isn't)))
+      go true _ (next, yields, last) =
+          let drains = subst (λ xs. Drains (Lifted {ℓ} (TakesBytes IsFirst)) s xs) (append-nil given)
+            (then_more (Lifted {ℓ} (TakesBytes IsFirst)) s given next [] yields (a.source, last)) in
+          ([], drains-characters s given drains ∙ sym (append-nil given), λ _. refl)
+
+  -- Over a `&str`, a whole run gives the form of its characters.
+  pub chars-run : (composed k : Bool) (s ys : List ℕ) →
+      Drains (Normalizes (Lifted {ℓ} (TakesBytes IsFirst)) composed) (started k s) ys → ys ≡ form k composed (characters_of s)
+  chars-run composed k s ys drains =
+      let (xs, source, is) = run-form (Lifted {ℓ} (TakesBytes IsFirst)) composed k s ys drains in
+      is ∙ ap (form k composed) (sym (drains-characters s xs source))
+
+  -- What a run over a `&str` has given so far begins the form of its characters.
+  pub chars-prefix : (composed k : Bool) (s ys : List ℕ) (p : Progress (List ℕ)) →
+      Yields (Normalizes (Lifted {ℓ} (TakesBytes IsFirst)) composed) (started k s) ys p →
+      (rest : List ℕ) × (form k composed (characters_of s) ≡ ys ++ rest)
+  chars-prefix composed k s ys p yields =
+      let (given, reads, more) = run-prefix (Lifted {ℓ} (TakesBytes IsFirst)) composed k s ys p yields in
+      let (x, found, ended) =
+        chars-reads s given (record { source = p.reading.source; has_ended = p.reading.has_ended; unread = none }) reads in
+      let (rest, is) = more x ended in
+      (rest, ap (form k composed) found ∙ is)
+
+-- ---- Comparing what two iterators give
+
+longer : (xs : List ℕ) (y : ℕ) (rest : List ℕ) → xs ≢ (xs ++ [ y ]) ++ rest
+longer xs y rest same =
+    let sizes = ap length same in
+    absurd (omega only (sizes, length-append (xs ++ [ y ]) rest, length-append xs [ y ]))
+
+cancel : (xs : List ℕ) (x y : ℕ) (a b : List ℕ) → (xs ++ [ y ]) ++ a ≡ (xs ++ [ x ]) ++ b → y ≡ x
+cancel [] x y a b is = cc only is
+cancel (z ∷ xs) x y a b is =
+    let tail : (xs ++ [ y ]) ++ a ≡ (xs ++ [ x ]) ++ b = cc only is in
+    cancel xs x y a b tail
+
+mod _ {ℓ} {L C R : Type 0} (left : Steps {ℓ} L ℕ) (becomes : C → R → Type 0) (right : Steps {ℓ} R ℕ)
+    (eq : ℕ → ℕ → Bool) (eq_is : (x y : ℕ) → eq x y ≡ true → x ≡ y) where
+  runs-ties : (source : L) (others : R) {rest : L} {f : Unit {0}} {kept : R} →
+      Runs left (Ties right eq true) source tt others rest f kept →
+      (xs : List ℕ) × Yields left source xs rest × Yields right others xs kept
+  runs-ties _ _ begins = ([], record { lower = refl }, record { lower = refl })
+  runs-ties source others (turns rest f kept x after g next runs step turned) =
+      let (xs, ls, rs) = runs-ties source others runs in
+      let (y, rstep, same) = turned in
+      let is : y ≡ x = sym (eq_is x y same) in
+      (xs ++ [ x ], yields_one_more left source xs ls step,
+      yields_one_more right others xs rs (subst (λ it. right kept (some it) next) is rstep))
+
+  -- `Iterator::eq` says true exactly when the two iterators give the same list.
+  pub equates-lists : (eq_refl : (x : ℕ) → eq x x ≡ true) (source : L) (other : C) (all out : List ℕ) →
+      ((xs : List ℕ) → Drains left source xs → xs ≡ all) →
+      ((xs : List ℕ) (p : L) → Yields left source xs p → (rest : List ℕ) × (all ≡ xs ++ rest)) →
+      ((others : R) → becomes other others → (ys : List ℕ) → Drains right others ys → ys ≡ out) →
+      ((others : R) → becomes other others → (ys : List ℕ) (p : R) → Yields right others ys p →
+        (rest : List ℕ) × (out ≡ ys ++ rest)) →
+      (result : Bool) → Equates left becomes right eq source other result → (result ≡ true) ↔ (out ≡ all)
+  equates-lists eq_refl source other all out left_all left_some right_all right_some result
+      (others, made, (rest, f, kept, runs, ending)) =
+      let (xs, ls, rs) = runs-ties source others runs in
+      elim ending [
+        inl ((after, ended), (it, after2, rstep, says)) ↦
+          let all_is : xs ≡ all =
+            left_all xs (subst (λ zs. Drains left source zs) (append-nil xs) (then_more left source xs rest [] ls (after, ended))) in
+          elim it as (λ it. right kept it after2 → result ≡ elim it [ some _ ↦ false | none ↦ true ] →
+              (result ≡ true) ↔ (out ≡ all)) [
+            none ↦ λ rstep says.
+              let out_is : xs ≡ out =
+                right_all others made xs
+                  (subst (λ zs. Drains right others zs) (append-nil xs) (then_more right others xs kept [] rs (after2, rstep))) in
+              (λ _. sym out_is ∙ all_is, λ _. says)
+          | some y ↦ λ rstep says.
+              let (more, out_is) = right_some others made (xs ++ [ y ]) after2 (yields_one_more right others xs rs rstep) in
+              (λ wrong. absurd (cc only (wrong, says)),
+              λ same. absurd (longer xs y more (all_is ∙ sym same ∙ out_is)))
+          ] rstep says
+      | inr (x, (after, given), (it, after2, rstep, says)) ↦
+          let (more, all_is) = left_some (xs ++ [ x ]) after (yields_one_more left source xs ls given) in
+          elim it as (λ it. right kept it after2 →
+              elim it [ some y ↦ (result ≡ eq x y) × (result ≢ true) | none ↦ result ≡ false ] →
+              (result ≡ true) ↔ (out ≡ all)) [
+            none ↦ λ rstep says.
+              let out_is : xs ≡ out =
+                right_all others made xs
+                  (subst (λ zs. Drains right others zs) (append-nil xs) (then_more right others xs kept [] rs (after2, rstep))) in
+              (λ wrong. absurd (cc only (wrong, says)),
+              λ same. absurd (longer xs x more (out_is ∙ same ∙ all_is)))
+          | some y ↦ λ rstep says.
+              let (more2, out_is) = right_some others made (xs ++ [ y ]) after2 (yields_one_more right others xs rs rstep) in
+              (λ wrong. absurd (says.1 wrong),
+              λ same.
+                let y_is : y ≡ x = cancel xs x y more2 more (sym out_is ∙ same ∙ all_is) in
+                absurd (says.1 (says.0 ∙ rw y_is (eq_refl x))))
+          ] rstep says
+      ]

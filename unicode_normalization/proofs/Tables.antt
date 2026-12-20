@@ -1,0 +1,45 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The packed tables say what the definition says. The proof checker computes both, for every character.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Tables {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.crate.contracts {𝓁} use
+    tables-CANONICAL_INDEX-value, tables-CANONICAL_POOL-value, tables-CANONICAL_ROWS-value,
+    tables-COMPATIBLE_INDEX-value, tables-COMPATIBLE_POOL-value, tables-COMPATIBLE_ROWS-value
+from Rattle.unicode_normalization.specs use hangul_composite, is_syllable, jamo
+from Rattle.unicode_normalization.specs.Data use canonical, classes, compatible, compositions
+from Rattle.unicode_normalization.specs.Laws.Lookup use
+    canonical_tree, class_tree, compatible_tree, fast_class, fast_composite, fast_decomposition, fast_firsts,
+    fast_mapped, fast_second, second_tree
+from Rattle.unicode_normalization.specs.Laws.Walk use blank, walk, walk-table
+from Rattle.unicode_normalization.specs.Rows use IsTable, halves
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+canonical_fine :
+    walk fast_class fast_decomposition fast_composite fast_second false (halves tables-CANONICAL_ROWS-value)
+      tables-CANONICAL_POOL-value (λ from. blank false from (from + 64)) 0 tables-CANONICAL_INDEX-value
+    ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions blank
+canonical_fine = refl
+
+pub canonical_table : IsTable false tables-CANONICAL_INDEX-value (halves tables-CANONICAL_ROWS-value) tables-CANONICAL_POOL-value
+canonical_table =
+    walk-table false (halves tables-CANONICAL_ROWS-value) tables-CANONICAL_POOL-value tables-CANONICAL_INDEX-value canonical_fine refl refl
+
+compatible_fine :
+    walk fast_class fast_decomposition fast_composite fast_second true (halves tables-COMPATIBLE_ROWS-value)
+      tables-COMPATIBLE_POOL-value (λ from. blank true from (from + 64)) 0 tables-COMPATIBLE_INDEX-value
+    ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions blank
+compatible_fine = refl
+
+pub compatible_table : IsTable true tables-COMPATIBLE_INDEX-value (halves tables-COMPATIBLE_ROWS-value) tables-COMPATIBLE_POOL-value
+compatible_table =
+    walk-table true (halves tables-COMPATIBLE_ROWS-value) tables-COMPATIBLE_POOL-value tables-COMPATIBLE_INDEX-value compatible_fine refl refl

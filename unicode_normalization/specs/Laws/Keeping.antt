@@ -1,0 +1,185 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Why the quick check can say Yes: marks that compose with nothing don't get in the way of the others.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, decompose, decomposition, is_blocked, is_reorderable, is_second, order, put
+from Rattle.unicode_normalization.specs.Laws.Composing use Step, after_length, composes, starts, stays, step
+from Rattle.unicode_normalization.specs.Laws.Ordering use
+    Fits, IsOrdered, means_reorderable, order-append, order_is, ordered_left, ordered_right, put_fits, puts,
+    starter_stays
+from Rattle.unicode_normalization.specs.Laws.Splitting use no_composite
+from native.Bool use eqb, leb, ltb
+from native.List use length, lengths
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Marks that compose with nothing before them.
+abbrev pub AreInert : List ℕ → Type 0
+AreInert [] = Unit {0}
+AreInert (m ∷ marks) = (0 < ccc m) × (is_second m ≡ false) × AreInert marks
+
+abbrev pub AtLeast : ℕ → List ℕ → Type 0
+AtLeast _ [] = Unit {0}
+AtLeast n (c ∷ text) = (n ≤ ccc c) × AtLeast n text
+
+at_least_less : (n m : ℕ) (text : List ℕ) → n ≤ m → AtLeast m text → AtLeast n text
+at_least_less _ _ [] _ _ = tt
+at_least_less n m (c ∷ text) less (first, rest) = (omega (less, first), at_least_less n m text less rest)
+
+pub put-at_least : (n c : ℕ) (text : List ℕ) → n ≤ ccc c → AtLeast n text → AtLeast n (put c text)
+unfolding put
+put-at_least _ _ [] is _ = (is, tt)
+put-at_least n c (d ∷ text) is (first, rest) = go (is_reorderable c d) (put-at_least n c text is rest)
+  where
+    go : (b : Bool) → AtLeast n (put c text) → AtLeast n (cond b (d ∷ put c text) (c ∷ d ∷ text))
+    go true later = (first, later)
+    go false _ = (is, (first, rest))
+
+puts-at_least : (n : ℕ) (a text : List ℕ) → AtLeast n a → AtLeast n text → AtLeast n (puts a text)
+unfolding puts
+puts-at_least _ [] _ _ is = is
+puts-at_least n (c ∷ a) text (first, rest) is = put-at_least n c (puts a text) first (puts-at_least n a text rest is)
+
+pub at_least-fits : (c : ℕ) (text : List ℕ) → AtLeast (ccc c) text → Fits c text
+unfolding is_reorderable
+at_least-fits _ [] _ = tt
+at_least-fits c (d ∷ text) (first, _) = grind
+
+-- The classes of ordered marks only grow.
+marks_grow : (n c : ℕ) (text : List ℕ) → n ≤ ccc c → AtLeast 1 text → IsOrdered (c ∷ text) → AtLeast n text
+unfolding is_reorderable
+marks_grow _ _ [] _ _ _ = tt
+marks_grow n c (d ∷ text) is (first, more) (fits, rest) =
+    let next : n ≤ ccc d = grind only (is, first, fits) in (next, marks_grow n d text next more rest)
+
+inert_some : (marks : List ℕ) → AreInert marks → AtLeast 1 marks
+inert_some [] _ = tt
+inert_some (m ∷ marks) (some_m, _, rest) = (some_m, inert_some marks rest)
+
+-- A mark of a lower class than all in `x` goes before them.
+goes_first : (x : List ℕ) (m : ℕ) (marks : List ℕ) → 0 < ccc m → AtLeast (suc (ccc m)) x →
+    puts x (m ∷ marks) ≡ m ∷ puts x marks
+unfolding puts put
+goes_first [] _ _ _ _ = refl
+goes_first (c ∷ x) m marks some_m (first, rest) =
+    ap (put c) (goes_first x m marks some_m rest) ∙ rw (means_reorderable c m some_m first) refl
+
+mark_stays : (l : ℕ) (between : List ℕ) (m : ℕ) (text : List ℕ) → 0 < ccc m → is_second m ≡ false →
+    compose_after l between (m ∷ text) ≡ compose_after l (between ++ [ m ]) text
+mark_stays l between m text some_m alone = go (step l between m)
+  where
+    go : Step l between m → compose_after l between (m ∷ text) ≡ compose_after l (between ++ [ m ]) text
+    go (composes p _ found _) = absurd (cc only (found, no_composite l m alone))
+    go (starts _ zero _) = absurd (grind only (zero, some_m))
+    go (stays _ _ next) = next text
+
+pub inert_stay : (l : ℕ) (between marks : List ℕ) → AreInert marks → compose_after l between marks ≡ l ∷ between ++ marks
+unfolding compose_after
+inert_stay l between [] _ = ap (λ it. l ∷ it) (sym (append-nil between))
+inert_stay l between (m ∷ marks) (some_m, alone, rest) =
+    mark_stays l between m marks some_m alone ∙ inert_stay l (between ++ [ m ]) marks rest
+    ∙ ap (λ it. l ∷ it) (append_assoc between [ m ] marks)
+
+-- If a text composes to one character, then its first step composes.
+pub one_step : (l c : ℕ) (x : List ℕ) (a : ℕ) → compose_after l [] (c ∷ x) ≡ [ a ] →
+    (p : ℕ) × (composite l c ≡ some p) × (compose_after p [] x ≡ [ a ])
+unfolding compose_after
+one_step l c x a is = go (step l [] c)
+  where
+    go : Step l [] c → (p : ℕ) × (composite l c ≡ some p) × (compose_after p [] x ≡ [ a ])
+    go (composes p _ found next) = (p, found, sym (next x) ∙ is)
+    go (starts _ _ next) =
+        let one : length (l ∷ compose_after c [] x) ≡ 1 = ap length (sym (next x) ∙ is) in
+        let more : 0 < length (compose_after c [] x) = after_length c [] x in
+        absurd (grind (lengths, one, more))
+    go (stays _ _ next) =
+        let one : length (compose_after l [ c ] x) ≡ 1 = ap length (sym (next x) ∙ is) in
+        let more : 1 < length (compose_after l [ c ] x) = grind (lengths, after_length l [ c ] x) in
+        absurd (grind only (one, more))
+
+pub composes_free : (l : ℕ) (between : List ℕ) (c p : ℕ) (text : List ℕ) → is_blocked between c ≡ false →
+    composite l c ≡ some p → compose_after l between (c ∷ text) ≡ compose_after p between text
+unfolding compose_after
+composes_free l between c p text free found = rw (free, found) refl
+
+blocked-append : (between : List ℕ) (m c : ℕ) → is_blocked between c ≡ false → 0 < ccc m → ccc m < ccc c →
+    is_blocked (between ++ [ m ]) c ≡ false
+unfolding is_blocked
+blocked-append [] m c _ some_m less = grind
+blocked-append (b ∷ between) m c free some_m less =
+    let later : is_blocked (between ++ [ m ]) c ≡ false =
+      blocked-append between m c (grind_qf only free) some_m less in
+    grind_qf only (free, later)
+
+blocked_less : (between : List ℕ) (c d : ℕ) → is_blocked between c ≡ false → ccc c ≤ ccc d →
+    is_blocked between d ≡ false
+unfolding is_blocked
+blocked_less [] _ _ _ _ = refl
+blocked_less (b ∷ between) c d free less =
+    let later : is_blocked between d ≡ false = blocked_less between c d (grind_qf only free) less in
+    grind only (free, later, less)
+
+-- The first of some marks may compose past what is between.
+abbrev IsFree : (between : List ℕ) → List ℕ → Type 0
+IsFree _ [] = Unit {0}
+IsFree between (c ∷ _) = is_blocked between c ≡ false
+
+-- Here `x` are the marks of a decomposition, which compose with `l` to `a`, and the others are inert.
+pub past_marks : (x : List ℕ) (l a : ℕ) (between marks : List ℕ) → compose_after l [] x ≡ [ a ] → IsOrdered x →
+    AtLeast 1 x → IsFree between x → IsOrdered marks → AreInert marks →
+    compose_after l between (puts x marks) ≡ a ∷ between ++ marks
+unfolding puts
+past_marks [] l a between marks is _ _ _ _ inert =
+    inert_stay l between marks inert ∙ ap (λ it. it ++ (between ++ marks)) (sym (nothing_after l) ∙ is)
+  where
+    nothing_after : (l : ℕ) → compose_after l [] [] ≡ [ l ]
+    nothing_after l = inert_stay l [] [] tt
+past_marks (c ∷ x) l a between marks is sorted (some_c, some_x) free sorted_marks inert =
+    let found = one_step l c x a is in
+    go found.0 found.1 (λ between marks. past_marks x found.0 a between marks found.2 sorted.1 some_x) between marks free
+      sorted_marks inert
+  where
+    grows : AtLeast (ccc c) x
+    grows = marks_grow (ccc c) c x omega some_x sorted
+    next_free : (between x : List ℕ) → is_blocked between c ≡ false → AtLeast (ccc c) x → IsFree between x
+    next_free _ [] _ _ = tt
+    next_free between (d ∷ _) free (less, _) = blocked_less between c d free less
+    marks_least : (m : ℕ) (marks : List ℕ) → ccc c ≤ ccc m → AreInert marks → IsOrdered (m ∷ marks) →
+        AtLeast (ccc c) marks
+    marks_least m marks less inert sorted = marks_grow (ccc c) m marks less (inert_some marks inert) sorted
+    go : (p : ℕ) → composite l c ≡ some p →
+        ((between marks : List ℕ) → IsFree between x → IsOrdered marks → AreInert marks →
+          compose_after p between (puts x marks) ≡ a ∷ between ++ marks) →
+        (between marks : List ℕ) → is_blocked between c ≡ false → IsOrdered marks → AreInert marks →
+        compose_after l between (put c (puts x marks)) ≡ a ∷ between ++ marks
+    go p found later between [] free _ _ =
+        ap (compose_after l between)
+          (put_fits c (puts x []) (at_least-fits c (puts x []) (puts-at_least (ccc c) x [] grows tt)))
+        ∙ composes_free l between c p (puts x []) free found
+        ∙ later between [] (next_free between x free grows) tt tt
+    go p found later between (m ∷ marks) free sorted_marks inert =
+        pick omega (go p found later (between ++ [ m ]) marks)
+      where
+        pick : (ccc c ≤ ccc m) ⊎ (ccc m < ccc c) →
+            (is_blocked (between ++ [ m ]) c ≡ false → IsOrdered marks → AreInert marks →
+              compose_after l (between ++ [ m ]) (put c (puts x marks)) ≡ a ∷ (between ++ [ m ]) ++ marks) →
+            compose_after l between (put c (puts x (m ∷ marks))) ≡ a ∷ between ++ m ∷ marks
+        pick (inl less) _ =
+            ap (compose_after l between)
+              (put_fits c (puts x (m ∷ marks))
+                (at_least-fits c (puts x (m ∷ marks))
+                  (puts-at_least (ccc c) x (m ∷ marks) grows
+                    (less, marks_least m marks less inert.2 sorted_marks))))
+            ∙ composes_free l between c p (puts x (m ∷ marks)) free found
+            ∙ later between (m ∷ marks) (next_free between x free grows) sorted_marks inert
+        pick (inr less) with_m =
+            ap (compose_after l between)
+              (goes_first (c ∷ x) m marks inert.0 (less, at_least_less (suc (ccc m)) (ccc c) x less grows))
+            ∙ mark_stays l between m (put c (puts x marks)) inert.0 inert.1 ∙ with_m (blocked-append between m c free inert.0 less) sorted_marks.1 inert.2
+            ∙ ap (λ it. a ∷ it) (append_assoc between [ m ] marks)

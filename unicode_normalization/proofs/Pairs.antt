@@ -1,0 +1,165 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What two characters compose to. The code finds a pair by a hash, and the proof checker tries all pairs.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Pairs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.unicode_normalization.crate.contracts use tables-PAIRS-value, tables-SALTS-value
+from Rattle.unicode_normalization.crate.needs use
+    pairs-character-returns-goal, pairs-compose-returns-goal, pairs-compose-returns-then-first-eq0-goal,
+    pairs-compose-returns-then-second-goal, pairs-compose-returns-then-second-lt768-goal,
+    pairs-jamo-overflow_sub-s-goal, pairs-jamo-returns-clause-parts-goal, pairs-jamo-returns-clause-starters-goal
+from Rattle.unicode_normalization.crate.proofs.Hash use pair-there, slot-true
+from Rattle.unicode_normalization.crate.proofs.Places use key_of, salt_place, slot_place
+from Rattle.unicode_normalization.specs use ccc, composite, hangul_composite, is_syllable, jamo
+from Rattle.unicode_normalization.specs.Data use compositions
+from Rattle.unicode_normalization.specs.Laws.Lookup use fast_second_is, second_tree
+from Rattle.unicode_normalization.specs.Laws.Splitting use no_composite
+from Rattle.unicode_normalization.specs.Laws.Walk use second_when
+from Rattle.unicode_normalization.specs.Laws.Tables use jamo-plain
+from Rattle.unicode_normalization.specs.Laws.Trees use is_free
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub pairs-character-returns {𝓁} : pairs-character-returns-goal {𝓁}
+pairs-character-returns known =
+    elim known.match-from_u32.branch [
+      inl way ↦ way.value-is ∙ ((known.from_u32.ensures.value way.in-Some.field-0).0 way.in-Some.is).0
+    | inr way ↦
+        let found = (known.from_u32.ensures.value known.args.code).1 (refl, known.requires) in
+        absurd (cc only (found, way.in-None.is))
+    ]
+
+pub pairs-jamo-overflow_sub-s {𝓁} : pairs-jamo-overflow_sub-s-goal {𝓁}
+unfolding is_syllable
+pairs-jamo-overflow_sub-s known = grind only known.requires
+
+pub pairs-jamo-returns-clause-parts {𝓁} : pairs-jamo-returns-clause-parts-goal {𝓁}
+unfolding jamo
+pairs-jamo-returns-clause-parts known =
+    rw (known.character.ensures.value, known.character-2.ensures.value, known.s.is)
+      (ap (λ it. (0x1100 + (known.args.syllable - 0xAC00) / 588) ∷ (0x1161 + (known.args.syllable - 0xAC00) % 588 / 28) ∷ it)
+        (elim known.if-t-eq0.branch [
+          inl way ↦
+            let last : eqb ((known.args.syllable - 0xAC00) % 28) 0 ≡ true =
+              grind only (way.if-t-eq0.is, known.t.is, known.s.is) in
+            rw (last, way.value-is) refl
+        | inr way ↦
+            let last : eqb ((known.args.syllable - 0xAC00) % 28) 0 ≡ false =
+              grind only (way.if-t-eq0.is, known.t.is, known.s.is) in
+            rw (last, way.value-is, way.character-else-t-eq0.ensures.value, known.t.is, known.s.is) refl
+        ]))
+
+pub pairs-jamo-returns-clause-starters {𝓁} : pairs-jamo-returns-clause-starters-goal {𝓁}
+unfolding is_syllable
+pairs-jamo-returns-clause-starters known =
+    let bound : known.s.result < 11172 = grind only (known.requires, known.s.is) in
+    (starter known.character.result (omega only known.character.ensures.value)
+      (omega only (known.character.ensures.value, bound)),
+    starter known.character-2.result (omega only known.character-2.ensures.value)
+      (omega only (known.character-2.ensures.value, bound)),
+    λ last is.
+      elim known.if-t-eq0.branch [
+        inl way ↦ absurd (cc only (is, way.value-is))
+      | inr way ↦
+          let same : last ≡ way.character-else-t-eq0.result = cc only (is, way.value-is) in
+          starter last (omega only (same, way.character-else-t-eq0.ensures.value))
+            (omega only (same, way.character-else-t-eq0.ensures.value, known.t.is))
+      ])
+  where
+    starter : (c : ℕ) → 0x1100 ≤ c → c < 0x1200 → ccc c ≡ 0
+    starter c low high = (jamo-plain false c low high).1
+
+-- ---- The first branches
+
+no_seconds : is_free (λ it. it.0) (λ it. it.0) (λ _. true) 0 0x300 second_tree ≡ true
+unfolding second_tree compositions
+no_seconds = refl
+
+pub pairs-compose-returns-then-second-lt768 {𝓁} : pairs-compose-returns-then-second-lt768-goal {𝓁}
+pairs-compose-returns-then-second-lt768 known =
+    sym (no_composite known.args.a known.args.b
+      (sym (fast_second_is known.args.b) ∙ second_when 0 0x300 known.args.b no_seconds refl omega known.if-second-lt768.is))
+
+from_hangul : (a b p : ℕ) → hangul_composite a b ≡ some p → some p ≡ composite a b
+unfolding composite
+from_hangul a b p found = rw found refl
+
+pub pairs-compose-returns-then-second {𝓁} : pairs-compose-returns-then-second-goal {𝓁}
+unfolding hangul_composite
+pairs-compose-returns-then-second known =
+    let is : leb 0x1100 known.args.a && ltb known.args.a 0x1113 && leb 0x1161 known.args.b && ltb known.args.b 0x1176
+          ≡ true
+      = grind only (known.if-first.is, known.if-first-then-first.is, known.if-second.is, known.if-second-then-second.is) in
+    from_hangul known.args.a known.args.b known.character.result (rw (is, known.character.ensures.value) refl)
+
+pub pairs-compose-returns-then-first-eq0 {𝓁} : pairs-compose-returns-then-first-eq0-goal {𝓁}
+unfolding hangul_composite is_syllable
+pairs-compose-returns-then-first-eq0 known =
+    let isn't : leb 0x1100 known.args.a && ltb known.args.a 0x1113 && leb 0x1161 known.args.b
+            && ltb known.args.b 0x1176
+          ≡ false
+      = grind only known.if-first-2.is in
+    let is : leb 0xAC00 known.args.a && ltb known.args.a 0xD7A4 && eqb ((known.args.a - 0xAC00) % 28) 0
+            && ltb 0x11A7 known.args.b && ltb known.args.b 0x11C3
+          ≡ true
+      = grind only
+        (known.if-first-2.is, known.if-first-then-first-2.is, known.if-second-then-first.is,
+        known.if-second-then-second-2.is, known.if-first-eq0.is) in
+    from_hangul known.args.a known.args.b known.character-then-first-eq0.result
+      (rw (isn't, is, known.character-then-first-eq0.ensures.value) refl)
+
+no_hangul : (a b : ℕ) →
+    leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176 ≡ false →
+    leb 0xAC00 a && ltb a 0xD7A4 && eqb ((a - 0xAC00) % 28) 0 && ltb 0x11A7 b && ltb b 0x11C3 ≡ false →
+    hangul_composite a b ≡ none
+unfolding hangul_composite is_syllable
+no_hangul a b one other = grind_qf
+
+pub pairs-compose-returns {𝓁} : pairs-compose-returns-goal {𝓁}
+pairs-compose-returns known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let one : leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176 ≡ false =
+      grind only known.not-then-first.branch in
+    let other : leb 0xAC00 a && ltb a 0xD7A4 && eqb ((a - 0xAC00) % 28) 0 && ltb 0x11A7 b && ltb b 0x11C3 ≡ false =
+      grind only known.not-then-first-2.branch in
+    let key_is : known.wrapping_add-key.result ≡ key_of a b =
+      known.wrapping_add-key.ensures.value
+      ∙ ap (λ it. (it + b) % 2 ^ 32) known.wrapping_mul.ensures.value in
+    let at_salt : known.wrapping_mul-2.result / 2 ^ 22 ≡ salt_place (key_of a b) =
+      ap (λ it. it / 2 ^ 22) known.wrapping_mul-2.ensures.value ∙ ap salt_place key_is in
+    let salt_is : get_elem? (tables-SALTS-value {𝓁}) (salt_place (key_of a b)) ≡ some known.salt.result =
+      ap (get_elem? (tables-SALTS-value {𝓁})) (sym at_salt) ∙ known.element-value.is ∙ ap some (sym known.salt.is) in
+    let at_slot : known.wrapping_mul-3.result / 2 ^ 22 ≡ slot_place (key_of a b) known.salt.result =
+      ap (λ it. it / 2 ^ 22) known.wrapping_mul-3.ensures.value ∙ ap (λ it. slot_place it known.salt.result) key_is in
+    let slot_is : get_elem? (tables-PAIRS-value {𝓁}) (slot_place (key_of a b) known.salt.result)
+          ≡ some known.element-value-2.value
+      = ap (get_elem? (tables-PAIRS-value {𝓁})) (sym at_slot) ∙ known.element-value-2.is in
+    elim known.after-if-found-a.branch [
+      inl way ↦
+        way.value-is ∙ sym (slot-true {𝓁} (slot_place (key_of a b) known.salt.result) known.element-value-2.value slot_is)
+        ∙ ap (λ it. composite it known.element-value-2.value.1) way.if-found-a.is ∙ ap (composite a) way.if-found-b.is
+    | inr way ↦
+        way.value-is
+        ∙ sym (not_there (composite a b) λ p is.
+          let pair =
+            pair-there {𝓁} a b p known.salt.result known.element-value-2.value (no_hangul a b one other) is salt_is
+              slot_is in
+          elim way.not-then-found-a.branch [
+            inl first ↦ first.if-found-a.is pair.0
+          | inr second ↦ second.if-found-b.is pair.1
+          ])
+    ]
+  where
+    not_there : (it : Option ℕ) → ((p : ℕ) → it ≡ some p → ⊥) → it ≡ none
+    not_there none _ = refl
+    not_there (some p) never = absurd (never p refl)

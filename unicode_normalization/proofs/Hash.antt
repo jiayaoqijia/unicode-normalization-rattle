@@ -1,0 +1,110 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The code finds a pair by a hash. The proof checker tries every pair that composes, and every slot.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Hash {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.unicode_normalization.crate.contracts {𝓁} use tables-PAIRS-value, tables-SALTS-value
+from Rattle.unicode_normalization.crate.proofs.Places use key_of, salt_place, slot_place
+from Rattle.unicode_normalization.specs use composite, composite_in, hangul_composite, is_syllable, listed_composite
+from Rattle.unicode_normalization.specs.Data use compositions
+from Rattle.unicode_normalization.specs.Laws.Lookup use fast_composite, fast_composite_is, fast_firsts, second_tree
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+is_slot : Option (ℕ × ℕ × ℕ) → ℕ → ℕ → Bool
+is_slot none _ _ = false
+is_slot (some slot) a b = eqb slot.0 a && eqb slot.1 b
+
+is_found : Option ℕ → ℕ → ℕ → Bool
+is_found none _ _ = false
+is_found (some salt) a b = is_slot (get_elem? tables-PAIRS-value (slot_place (key_of a b) salt)) a b
+
+is_there : ℕ → ℕ → Bool
+is_there a b = is_found (get_elem? tables-SALTS-value (salt_place (key_of a b))) a b
+
+are_there : List (ℕ × ℕ) → ℕ → Bool
+are_there [] _ = true
+are_there (pair ∷ rest) b = is_there pair.0 b && are_there rest b
+
+all_there : List (ℕ × List (ℕ × ℕ)) → Bool
+all_there [] = true
+all_there (group ∷ rest) = are_there group.1 group.0 && all_there rest
+
+every_pair : all_there compositions ≡ true
+unfolding all_there are_there is_there is_found is_slot compositions
+every_pair = refl
+
+is_some : Option ℕ → ℕ → Bool
+is_some none _ = false
+is_some (some p) q = eqb p q
+
+are_true : List (ℕ × ℕ × ℕ) → Bool
+are_true [] = true
+are_true (slot ∷ rest) = is_some (fast_composite slot.0 slot.1) slot.2 && are_true rest
+
+every_slot : are_true tables-PAIRS-value ≡ true
+unfolding are_true is_some fast_composite fast_firsts second_tree hangul_composite is_syllable compositions
+every_slot = refl
+
+true_at : (slots : List (ℕ × ℕ × ℕ)) (i : ℕ) (slot : ℕ × ℕ × ℕ) → are_true slots ≡ true →
+    get_elem? slots i ≡ some slot → composite slot.0 slot.1 ≡ some slot.2
+unfolding are_true is_some
+true_at [] _ _ _ found = absurd (cc only found)
+true_at (first ∷ _) zero slot are found =
+    subst (λ it. composite it.0 it.1 ≡ some it.2) (some_inj.0 found)
+      (sym (fast_composite_is first.0 first.1) ∙ go (fast_composite first.0 first.1) first.2 (grind_qf only are))
+  where
+    go : (it : Option ℕ) (q : ℕ) → is_some it q ≡ true → it ≡ some q
+    go none _ is = absurd (grind only is)
+    go (some p) q is = ap some (grind only is)
+true_at (_ ∷ slots) (suc i) slot are found = true_at slots i slot (grind_qf only are) found
+
+there_in : (pairs : List (ℕ × ℕ)) (a b p : ℕ) → are_there pairs b ≡ true → composite_in pairs a ≡ some p →
+    is_there a b ≡ true
+unfolding are_there
+there_in [] _ _ _ _ found = absurd (cc only found)
+there_in (pair ∷ rest) a b p are found = go (eqb pair.0 a) refl (there_in rest a b p (grind_qf only are))
+  where
+    go : (z : Bool) → eqb pair.0 a ≡ z → (composite_in rest a ≡ some p → is_there a b ≡ true) → is_there a b ≡ true
+    go true is _ =
+        let same : pair.0 ≡ a = grind only is in
+        subst (λ it. is_there it b ≡ true) same (grind_qf only are)
+    go false isn't later = later (grind_qf only (found, isn't))
+
+there : (groups : List (ℕ × List (ℕ × ℕ))) (a b p : ℕ) → all_there groups ≡ true →
+    listed_composite groups a b ≡ some p → is_there a b ≡ true
+unfolding all_there
+there [] _ _ _ _ found = absurd (cc only found)
+there (group ∷ rest) a b p are found = go (eqb group.0 b) refl (there rest a b p (grind_qf only are))
+  where
+    go : (z : Bool) → eqb group.0 b ≡ z → (listed_composite rest a b ≡ some p → is_there a b ≡ true) →
+        is_there a b ≡ true
+    go true is _ =
+        let same : group.0 ≡ b = grind only is in
+        there_in group.1 a b p (subst (λ it. are_there group.1 it ≡ true) same (grind_qf only are))
+          (grind_qf only (found, is))
+    go false isn't later = later (grind_qf only (found, isn't))
+
+-- Every slot of the table holds a pair and what it composes to.
+pub slot-true : (i : ℕ) (slot : ℕ × ℕ × ℕ) → get_elem? tables-PAIRS-value i ≡ some slot →
+    composite slot.0 slot.1 ≡ some slot.2
+slot-true i slot = true_at tables-PAIRS-value i slot every_slot
+
+-- A pair that composes is in the slot that its hash gives.
+pub pair-there : (a b p salt : ℕ) (slot : ℕ × ℕ × ℕ) → hangul_composite a b ≡ none → composite a b ≡ some p →
+    get_elem? tables-SALTS-value (salt_place (key_of a b)) ≡ some salt →
+    get_elem? tables-PAIRS-value (slot_place (key_of a b) salt) ≡ some slot → (slot.0 ≡ a) × (slot.1 ≡ b)
+unfolding composite is_there is_found is_slot
+pair-there a b p salt slot other is salt_is slot_is =
+    let listed : listed_composite compositions a b ≡ some p = rw other at is in
+    let found = there compositions a b p every_pair listed in
+    let here : eqb slot.0 a && eqb slot.1 b ≡ true = rw (salt_is, slot_is) at found in
+    (grind only here, grind only here)

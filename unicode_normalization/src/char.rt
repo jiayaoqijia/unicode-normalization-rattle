@@ -1,0 +1,74 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Functions on single characters.
+
+use crate::pairs::jamo;
+use crate::table::{Table, canonical, compatible};
+
+pub use crate::pairs::compose;
+
+ghost { from Rattle.unicode_normalization.specs.Calls use Emits };
+
+/// The Canonical_Combining_Class of a character.
+#[inline]
+#[total]
+pub fn canonical_combining_class(c: char) -> u8
+    ensures { result ≡ specs.ccc c }
+{
+    canonical().row(c).class()
+}
+
+#[inline]
+#[partial]
+#[never_panics]
+fn decompose<F: FnMut(char) + Unconditional + Drop>(table: Table, c: char, mut emit_char: F)
+    ensures { (after : F) × Emits F-FnMut.post emit_char (specs.decomposition table c) after }
+    total_if {
+        ((f : _) (x : _) → F-FnMut.call_mut-total_if this-call f x) × ((x : _) → F-Drop.drop-total_if this-call x)
+    }
+{
+    let row = table.row(c);
+    if row.is_whole() {
+        emit_char(c);
+        return;
+    }
+    if row.is_syllable() {
+        let (l, v, t) = jamo(c);
+        emit_char(l);
+        emit_char(v);
+        if let Some(t) = t {
+            emit_char(t);
+        }
+        return;
+    }
+    for &part in row.parts() {
+        emit_char(part);
+    }
+}
+
+/// Calls the function with each character of the canonical decomposition, in order.
+#[inline]
+#[partial]
+#[never_panics]
+pub fn decompose_canonical<F: FnMut(char) + Unconditional + Drop>(c: char, emit_char: F)
+    ensures { (after : F) × Emits F-FnMut.post emit_char (specs.decomposition false c) after }
+    total_if {
+        ((f : _) (x : _) → F-FnMut.call_mut-total_if this-call f x) × ((x : _) → F-Drop.drop-total_if this-call x)
+    }
+{
+    decompose(canonical(), c, emit_char);
+}
+
+/// Calls the function with each character of the compatibility decomposition, in order.
+#[inline]
+#[partial]
+#[never_panics]
+pub fn decompose_compatible<F: FnMut(char) + Unconditional + Drop>(c: char, emit_char: F)
+    ensures { (after : F) × Emits F-FnMut.post emit_char (specs.decomposition true c) after }
+    total_if {
+        ((f : _) (x : _) → F-FnMut.call_mut-total_if this-call f x) × ((x : _) → F-Drop.drop-total_if this-call x)
+    }
+{
+    decompose(compatible(), c, emit_char);
+}

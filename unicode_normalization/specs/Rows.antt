@@ -1,0 +1,62 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the code's packed tables have to say of each character.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.specs use
+    ccc, compose, decomposition, is_second, is_syllable, starts_with_second
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+unfoldable pub starts_with_mark : List ℕ → Bool
+starts_with_mark [] = false
+starts_with_mark (c ∷ _) = not (eqb (ccc c) 0)
+
+-- Whether something before the character can change what becomes of it in a composed form.
+unfoldable pub joins : (compatibly : Bool) → ℕ → Bool
+joins k c = starts_with_mark (decomposition k c) || starts_with_second (decomposition k c)
+
+-- Whether the character by itself is in the composed form.
+unfoldable pub is_kept : (compatibly : Bool) → ℕ → Bool
+is_kept k c = text_eq (compose (decomposition k c)) [ c ]
+
+-- One bit of a row.
+abbrev pub flag : (row weight : ℕ) → Bool
+flag row weight = eqb (row / weight % 2) 1
+
+-- A row's lowest 8 bits are the class. Then there are 5 bits for the length of a decomposition and five flags, and the
+-- rest is where the decomposition starts in the pool.
+pub record Says (k : Bool) (pool : List ℕ) (c row : ℕ) : Type 0 where
+  pub class : row % 256 ≡ ccc c
+  pub whole : eqb (row / 256 % 64) 0 ≡ text_eq (decomposition k c) [ c ]
+  pub syllable : flag row 0x2000 ≡ is_syllable c
+  pub parts : is_syllable c ≡ false → text_eq (decomposition k c) [ c ] ≡ false →
+      (row / 0x40000 + row / 256 % 32 ≤ length pool)
+        × (take (row / 256 % 32) (drop (row / 0x40000) pool) ≡ decomposition k c)
+  pub joined : flag row 0x4000 ≡ joins k c
+  pub changed : flag row 0x8000 ≡ not (is_kept k c)
+  pub maybe : flag row 0x10000 ≡ is_kept k c && starts_with_second (decomposition k c)
+  pub mark : flag row 0x20000 ≡ starts_with_mark (decomposition k c)
+
+-- Each number of the code's table is two rows.
+abbrev pub halves : List ℕ → List ℕ
+halves [] = []
+halves (pair ∷ rest) = pair % 2 ^ 32 ∷ pair / 2 ^ 32 ∷ halves rest
+
+-- The character's number gives a block, and then a row in it.
+abbrev pub IsTable : (compatibly : Bool) (index rows pool : List ℕ) → Type 0
+IsTable k index rows pool =
+    (c : ℕ) → c < 0x30000 →
+    (block : ℕ) × (row : ℕ) × (get_elem? index (c / 64) ≡ some block) × (get_elem? rows (block * 64 + c % 64) ≡ some row)
+      × Says k pool c row
+
+-- A row that has been read, and of which table.
+pub record Reading : Type 0 where
+  pub compatible : Bool
+  pub c : ℕ

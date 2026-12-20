@@ -1,0 +1,481 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the laws need to know of the data. The proof checker computes it over all entries.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, composite_in, decomposition, hangul_composite, is_blocked,
+    is_reorderable, is_second, is_syllable, jamo, listed_composite, mapped
+from Rattle.unicode_normalization.specs.Data use canonical, classes, compatible, compositions
+from Rattle.unicode_normalization.specs.Laws.Hangul use
+    hangul_means, jamo-consonant, jamo-vowel, syllable-range
+from Rattle.unicode_normalization.specs.Laws.Lookup use
+    canonical_tree, class_tree, compatible_is, compatible_tree, fast_class, fast_class_is, fast_composite, fast_composite_is,
+    fast_decomposition, fast_decomposition_is, fast_firsts, fast_mapped, fast_second, fast_second_is, second_tree
+from Rattle.unicode_normalization.specs.Laws.Ordering use IsOrdered
+from Rattle.unicode_normalization.specs.Laws.Recomposing use AreAtoms, Facts, are_marks, marks_last
+from Rattle.unicode_normalization.specs.Laws.Trees use find, free_is, grow, is_free
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The checks take the functions on single characters as arguments, to compute with the fast ones.
+mod _ (class : ℕ → ℕ) (parts : Bool → ℕ → List ℕ) (pair : ℕ → ℕ → Option ℕ) (second : ℕ → Bool) where
+  abbrev pub blocked : List ℕ → ℕ → Bool
+  blocked [] _ = false
+  blocked (b ∷ between) c = eqb (class b) 0 || leb (class c) (class b) || blocked between c
+
+  abbrev pub composed_after : ℕ → List ℕ → List ℕ → List ℕ
+  composed_after starter between [] = starter ∷ between
+  composed_after starter between (c ∷ text) =
+      elim (cond (blocked between c) none (pair starter c)) [
+        some p ↦ composed_after p between text
+      | none ↦
+          cond (eqb (class c) 0) (starter ∷ between ++ composed_after c [] text)
+            (composed_after starter (between ++ [ c ]) text)
+      ]
+
+  abbrev pub composed : List ℕ → List ℕ
+  composed [] = []
+  composed (c ∷ text) = cond (eqb (class c) 0) (composed_after c [] text) (c ∷ composed text)
+
+  abbrev pub are_atoms : Bool → List ℕ → Bool
+  are_atoms _ [] = true
+  are_atoms k (c ∷ text) = text_eq (parts k c) [ c ] && are_atoms k text
+
+  abbrev pub are_ordered : List ℕ → Bool
+  are_ordered [] = true
+  are_ordered (c ∷ []) = true
+  are_ordered (c ∷ d ∷ text) = not (ltb 0 (class d) && ltb (class d) (class c)) && are_ordered (d ∷ text)
+
+  abbrev pub only_marks : List ℕ → Bool
+  only_marks [] = true
+  only_marks (c ∷ text) = not (eqb (class c) 0) && only_marks text
+
+  abbrev pub marks_after : List ℕ → Bool
+  marks_after [] = true
+  marks_after (c ∷ text) = cond (eqb (class c) 0) (marks_after text) (only_marks text)
+
+  -- What has to hold for a character and its decomposition.
+  abbrev pub is_good : Bool → ℕ → List ℕ → Bool
+  is_good _ _ [] = false
+  is_good k c (d ∷ rest) =
+      are_atoms k (d ∷ rest) && are_ordered (d ∷ rest) && leb (length (d ∷ rest)) 18
+        && ((eqb (class d) 0 && marks_after rest) || second d || not (text_eq (composed (d ∷ rest)) [ c ]))
+
+  abbrev pub all_good : Bool → List (ℕ × List ℕ) → Bool
+  all_good _ [] = true
+  all_good k (entry ∷ rest) = is_good k entry.0 (parts k entry.0) && all_good k rest
+
+  abbrev pub good_from : Bool → (from count : ℕ) → Bool
+  good_from _ _ zero = true
+  good_from k from (suc count) = is_good k from (parts k from) && good_from k (suc from) count
+
+  -- Characters of class 0 without a decomposition.
+  abbrev pub plain_from : Bool → (from count : ℕ) → Bool
+  plain_from _ _ zero = true
+  plain_from k from (suc count) =
+      text_eq (parts k from) [ from ] && eqb (class from) 0 && plain_from k (suc from) count
+
+  -- What has to hold for a pair and its composite.
+  abbrev pub are_true : Bool → ℕ → List (ℕ × ℕ) → Bool
+  are_true _ _ [] = true
+  are_true k b (it ∷ rest) =
+      eqb (class it.1) 0 && text_eq (parts k it.1) (parts k it.0 ++ parts k b) && are_true k b rest
+
+  abbrev pub all_true : Bool → List (ℕ × List (ℕ × ℕ)) → Bool
+  all_true _ [] = true
+  all_true k (group ∷ rest) = are_true k group.0 group.1 && all_true k rest
+
+canonical_good : all_good fast_class fast_decomposition fast_composite fast_second false canonical ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+canonical_good = refl
+
+canonical_good_too : all_good fast_class fast_decomposition fast_composite fast_second true canonical ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+canonical_good_too = refl
+
+compatible_good : all_good fast_class fast_decomposition fast_composite fast_second true compatible ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+compatible_good = refl
+
+canonical_true : all_true fast_class fast_decomposition fast_composite fast_second false compositions ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+canonical_true = refl
+
+compatible_true : all_true fast_class fast_decomposition fast_composite fast_second true compositions ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+compatible_true = refl
+
+syllables_good : good_from fast_class fast_decomposition fast_composite fast_second false 0xAC00 11172 ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+syllables_good = refl
+
+syllables_good_too : good_from fast_class fast_decomposition fast_composite fast_second true 0xAC00 11172 ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+syllables_good_too = refl
+
+-- The jamo that syllables are made of.
+jamo_plain : (k : Bool) → plain_from fast_class fast_decomposition fast_composite fast_second k 0x1100 256 ≡ true
+unfolding fast_class fast_decomposition fast_composite fast_second fast_mapped fast_firsts class_tree canonical_tree
+  compatible_tree second_tree is_syllable jamo hangul_composite classes canonical compatible compositions
+jamo_plain false = refl
+jamo_plain true = refl
+
+-- No list has a syllable.
+no_classes : is_free (λ it. it.0) (λ it. it.1) (λ it. it.2) 0xAC00 0xD7A4 class_tree ≡ true
+unfolding class_tree classes
+no_classes = refl
+
+none_compatible : is_free (λ it. it.0) (λ it. it.0) (λ it. it.1) 0xAC00 0xD7A4 compatible_tree ≡ true
+unfolding compatible_tree compatible
+none_compatible = refl
+
+-- ---- With the functions of the definition
+
+pub with_slow : {A : Type 0}
+    (f : (ℕ → ℕ) → (Bool → ℕ → List ℕ) → (ℕ → ℕ → Option ℕ) → (ℕ → Bool) → A) →
+    f fast_class fast_decomposition fast_composite fast_second ≡ f ccc decomposition composite is_second
+with_slow f =
+    ap (λ it. f it fast_decomposition fast_composite fast_second) (fun_ext fast_class_is)
+    ∙ ap (λ it. f ccc it fast_composite fast_second) (fun_ext λ k. fun_ext λ c. fast_decomposition_is k c)
+    ∙ ap (λ it. f ccc decomposition it fast_second) (fun_ext λ a. fun_ext λ b. fast_composite_is a b)
+    ∙ ap (λ it. f ccc decomposition composite it) (fun_ext fast_second_is)
+
+blocked_is : (between : List ℕ) (c : ℕ) →
+    blocked ccc decomposition composite is_second between c ≡ is_blocked between c
+unfolding is_blocked
+blocked_is [] _ = refl
+blocked_is (b ∷ between) c = ap (λ it. eqb (ccc b) 0 || leb (ccc c) (ccc b) || it) (blocked_is between c)
+
+composed_after_is : (text : List ℕ) (l : ℕ) (between : List ℕ) →
+    composed_after ccc decomposition composite is_second l between text ≡ compose_after l between text
+unfolding compose_after
+composed_after_is [] _ _ = refl
+composed_after_is (c ∷ text) l between =
+    ap (λ it.
+        elim (cond it none (composite l c)) [
+          some p ↦ composed_after ccc decomposition composite is_second p between text
+        | none ↦
+            cond (eqb (ccc c) 0) (l ∷ between ++ composed_after ccc decomposition composite is_second c [] text)
+              (composed_after ccc decomposition composite is_second l (between ++ [ c ]) text)
+        ]) (blocked_is between c)
+    ∙ go (cond (is_blocked between c) none (composite l c)) (composed_after_is text)
+  where
+    go : (found : Option ℕ) →
+        ((l : ℕ) (between : List ℕ) →
+          composed_after ccc decomposition composite is_second l between text ≡ compose_after l between text) →
+        elim found [
+          some p ↦ composed_after ccc decomposition composite is_second p between text
+        | none ↦
+            cond (eqb (ccc c) 0) (l ∷ between ++ composed_after ccc decomposition composite is_second c [] text)
+              (composed_after ccc decomposition composite is_second l (between ++ [ c ]) text)
+        ] ≡ elim found [
+          some p ↦ compose_after p between text
+        | none ↦
+            cond (eqb (ccc c) 0) (l ∷ between ++ compose_after c [] text) (compose_after l (between ++ [ c ]) text)
+        ]
+    go (some p) later = later p between
+    go none later = rw (later c [], later l (between ++ [ c ])) refl
+
+pub composed_is : (text : List ℕ) → composed ccc decomposition composite is_second text ≡ compose text
+unfolding compose
+composed_is [] = refl
+composed_is (c ∷ text) = rw (composed_after_is text c [], composed_is text) refl
+
+atoms_mean : (k : Bool) (text : List ℕ) → are_atoms ccc decomposition composite is_second k text ≡ true →
+    AreAtoms k text
+atoms_mean _ [] _ = tt
+atoms_mean k (c ∷ text) is =
+    ((text_eq-eq (decomposition k c) [ c ]).0 (grind_qf only is), atoms_mean k text (grind_qf only is))
+
+ordered_mean : (text : List ℕ) → are_ordered ccc decomposition composite is_second text ≡ true → IsOrdered text
+unfolding is_reorderable
+ordered_mean [] _ = tt
+ordered_mean (c ∷ []) _ = (tt, tt)
+ordered_mean (c ∷ d ∷ text) is = (grind_qf only is, ordered_mean (d ∷ text) (grind_qf only is))
+
+only_marks_is : (text : List ℕ) → only_marks ccc decomposition composite is_second text ≡ are_marks text
+only_marks_is [] = refl
+only_marks_is (c ∷ text) = ap (λ it. not (eqb (ccc c) 0) && it) (only_marks_is text)
+
+marks_after_is : (text : List ℕ) → marks_after ccc decomposition composite is_second text ≡ marks_last text
+marks_after_is [] = refl
+marks_after_is (c ∷ text) = rw (marks_after_is text, only_marks_is text) refl
+
+-- What the laws need of one character.
+record Good (k : Bool) (c : ℕ) : Type 0 where
+  first : (d : ℕ) × (rest : List ℕ) × (decomposition k c ≡ d ∷ rest)
+  atoms : AreAtoms k (decomposition k c)
+  ordered : IsOrdered (decomposition k c)
+  short : length (decomposition k c) ≤ 18
+  shape : (d : ℕ) (rest : List ℕ) → decomposition k c ≡ d ∷ rest → compose (decomposition k c) ≡ [ c ] →
+      is_second d ≡ false →
+      ((ccc d ≡ 0) × (marks_last rest ≡ true)) ⊎ ((0 < ccc c) × (decomposition k c ≡ [ c ]))
+
+good_means : (k : Bool) (c : ℕ) (parts : List ℕ) → decomposition k c ≡ parts →
+    is_good ccc decomposition composite is_second k c parts ≡ true → Good k c
+good_means _ _ [] _ is = absurd (cc only is)
+good_means k c (d ∷ rest) same is =
+    record {
+      first = (d, rest, same);
+      atoms = subst (AreAtoms k) (sym same) (atoms_mean k (d ∷ rest) (grind_qf only is));
+      ordered = subst IsOrdered (sym same) (ordered_mean (d ∷ rest) (grind_qf only is));
+      short =
+        let fits : leb (length (d ∷ rest)) 18 ≡ true = grind_qf only is in
+        rw same (grind only fits);
+      shape = λ e others other whole alone.
+        let at_first : d ≡ e = cc only (same, other) in
+        let at_rest : rest ≡ others = cc only (same, other) in
+        let third : (eqb (ccc d) 0 && marks_after ccc decomposition composite is_second rest)
+              || is_second d || not (text_eq (composed ccc decomposition composite is_second (d ∷ rest)) [ c ]) ≡ true
+          = grind_qf only is in
+        let not_second : is_second d ≡ false = ap is_second at_first ∙ alone in
+        let same_text : composed ccc decomposition composite is_second (d ∷ rest) ≡ [ c ] =
+          composed_is (d ∷ rest) ∙ ap compose (sym same) ∙ whole in
+        let equal : text_eq (composed ccc decomposition composite is_second (d ∷ rest)) [ c ] ≡ true =
+          (text_eq-eq (composed ccc decomposition composite is_second (d ∷ rest)) [ c ]).1 same_text in
+        let left : eqb (ccc d) 0 && marks_after ccc decomposition composite is_second rest ≡ true =
+          grind_qf only (third, not_second, equal) in
+        let zero_d : ccc d ≡ 0 = grind only left in
+        let last : marks_last rest ≡ true = sym (marks_after_is rest) ∙ grind_qf only left in
+        inl (ap ccc (sym at_first) ∙ zero_d, ap marks_last (sym at_rest) ∙ last);
+    }
+
+good_alone : (k : Bool) (c : ℕ) → decomposition k c ≡ [ c ] → Good k c
+good_alone k c same =
+    record {
+      first = (c, [], same);
+      atoms = subst (AreAtoms k) (sym same) (same, tt);
+      ordered = subst IsOrdered (sym same) (tt, tt);
+      short = rw same omega;
+      shape = λ d rest other _ _.
+        let at_first : c ≡ d = cc only (same, other) in
+        let at_rest : [] ≡ rest = cc only (same, other) in
+        let cases : (ccc c ≡ 0) ⊎ (0 < ccc c) = omega in
+        elim cases [
+          inl zero_c ↦ inl (ap ccc (sym at_first) ∙ zero_c, ap marks_last (sym at_rest))
+        | inr positive ↦ inr (positive, same)
+        ];
+    }
+
+-- ---- Every character is in one of the lists, or is its own decomposition
+
+abbrev has_key : List (ℕ × List ℕ) → ℕ → Bool
+has_key [] _ = false
+has_key (entry ∷ rest) c = eqb entry.0 c || has_key rest c
+
+without_key : (list : List (ℕ × List ℕ)) (c : ℕ) (otherwise : List ℕ) → has_key list c ≡ false →
+    mapped list c otherwise ≡ otherwise
+without_key [] _ _ _ = refl
+without_key (entry ∷ rest) c otherwise is = grind_qf (without_key rest c otherwise)
+
+with_key : (k : Bool) (list : List (ℕ × List ℕ)) (c : ℕ) →
+    all_good ccc decomposition composite is_second k list ≡ true → has_key list c ≡ true →
+    is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true
+with_key _ [] _ _ is = absurd (cc only is)
+with_key k (entry ∷ rest) c good is = go (eqb entry.0 c) refl (with_key k rest c (grind_qf only good))
+  where
+    go : (z : Bool) → eqb entry.0 c ≡ z →
+        (has_key rest c ≡ true → is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true) →
+        is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true
+    go true here _ =
+        let same : entry.0 ≡ c = grind only here in
+        subst (λ c. is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true) same
+          (grind_qf only good)
+    go false here later = later (grind_qf only (is, here))
+
+in_range : (k : Bool) (count from c : ℕ) →
+    good_from ccc decomposition composite is_second k from count ≡ true → from ≤ c → c < from + count →
+    is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true
+in_range _ zero from c _ after before = absurd (omega (after, before))
+in_range k (suc count) from c good after before =
+    go omega (in_range k count (suc from) c (grind_qf only good))
+  where
+    go : (from ≡ c) ⊎ (suc from ≤ c) →
+        (suc from ≤ c → c < suc from + count →
+          is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true) →
+        is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true
+    go (inl same) _ =
+        subst (λ c. is_good ccc decomposition composite is_second k c (decomposition k c) ≡ true) same
+          (grind_qf only good)
+    go (inr less) later = later less (omega (after, before))
+
+syllable-good : (k : Bool) (c : ℕ) → is_syllable c ≡ true → Good k c
+unfolding is_syllable
+syllable-good k c is =
+    good_means k c (decomposition k c) refl
+      (in_range k 11172 0xAC00 c (go k) (grind only is) (grind only is))
+  where
+    go : (k : Bool) → good_from ccc decomposition composite is_second k 0xAC00 11172 ≡ true
+    go false = sym (with_slow λ a b c d. good_from a b c d false 0xAC00 11172) ∙ syllables_good
+    go true = sym (with_slow λ a b c d. good_from a b c d true 0xAC00 11172) ∙ syllables_good_too
+
+not_listed : (c : ℕ) → is_syllable c ≡ false → has_key canonical c ≡ false → decomposition false c ≡ [ c ]
+unfolding decomposition
+not_listed c isn't without = rw isn't (without_key canonical c [ c ] without)
+
+not_listed_too : (c : ℕ) → is_syllable c ≡ false → has_key canonical c ≡ false → has_key compatible c ≡ false →
+    decomposition true c ≡ [ c ]
+unfolding decomposition
+not_listed_too c isn't without without_too =
+    without_key compatible c (cond (is_syllable c) (jamo c) (mapped canonical c [ c ])) without_too
+    ∙ rw isn't (without_key canonical c [ c ] without)
+
+every : (k : Bool) (c : ℕ) → Good k c
+every false c = go (is_syllable c) refl (has_key canonical c) refl
+  where
+    go : (s : Bool) → is_syllable c ≡ s → (b : Bool) → has_key canonical c ≡ b → Good false c
+    go true is _ _ = syllable-good false c is
+    go false _ true is =
+        good_means false c (decomposition false c) refl
+          (with_key false canonical c (sym (with_slow λ a b c d. all_good a b c d false canonical) ∙ canonical_good) is)
+    go false isn't false without = good_alone false c (not_listed c isn't without)
+every true c = go (is_syllable c) refl (has_key canonical c) refl (has_key compatible c) refl
+  where
+    go : (s : Bool) → is_syllable c ≡ s → (b1 : Bool) → has_key canonical c ≡ b1 →
+        (b2 : Bool) → has_key compatible c ≡ b2 → Good true c
+    go true is _ _ _ _ = syllable-good true c is
+    go false _ true is _ _ =
+        good_means true c (decomposition true c) refl
+          (with_key true canonical c (sym (with_slow λ a b c d. all_good a b c d true canonical) ∙ canonical_good_too)
+            is)
+    go false _ false _ true is =
+        good_means true c (decomposition true c) refl
+          (with_key true compatible c (sym (with_slow λ a b c d. all_good a b c d true compatible) ∙ compatible_good)
+            is)
+    go false isn't false without false without_too = good_alone true c (not_listed_too c isn't without without_too)
+
+-- ---- Pairs
+
+pub syllable-class : (c : ℕ) → is_syllable c ≡ true → ccc c ≡ 0
+unfolding is_syllable fast_class
+syllable-class c is =
+    sym (fast_class_is c)
+    ∙ free_is (λ it. it.0) (λ it. it.1) (λ it. it.2) class_tree 0xAC00 0xD7A4 c 0 no_classes (grind only is)
+        (grind only is)
+
+pub syllable-parts : (k : Bool) (c : ℕ) → is_syllable c ≡ true → decomposition k c ≡ jamo c
+unfolding decomposition fast_mapped
+syllable-parts false c is = rw is refl
+syllable-parts true c is =
+    sym (compatible_is c (cond (is_syllable c) (jamo c) (mapped canonical c [ c ])))
+    ∙ free_is (λ it. it.0) (λ it. it.0) (λ it. it.1) compatible_tree 0xAC00 0xD7A4 c
+        (cond (is_syllable c) (jamo c) (mapped canonical c [ c ])) none_compatible (low c is) (high c is)
+    ∙ rw is refl
+  where
+    low : (c : ℕ) → is_syllable c ≡ true → 0xAC00 ≤ c
+    low c is = (syllable-range c is).0
+    high : (c : ℕ) → is_syllable c ≡ true → c < 0xD7A4
+    high c is = (syllable-range c is).1
+
+plain_at : (k : Bool) (count from c : ℕ) → plain_from ccc decomposition composite is_second k from count ≡ true →
+    from ≤ c → c < from + count → (decomposition k c ≡ [ c ]) × (ccc c ≡ 0)
+plain_at _ zero from c _ after before = absurd (omega (after, before))
+plain_at k (suc count) from c plain after before =
+    go omega (plain_at k count (suc from) c (grind_qf only plain))
+  where
+    go : (from ≡ c) ⊎ (suc from ≤ c) →
+        (suc from ≤ c → c < suc from + count → (decomposition k c ≡ [ c ]) × (ccc c ≡ 0)) →
+        (decomposition k c ≡ [ c ]) × (ccc c ≡ 0)
+    go (inl same) _ =
+        subst (λ c. (decomposition k c ≡ [ c ]) × (ccc c ≡ 0)) same
+          ((text_eq-eq (decomposition k from) [ from ]).0 (grind_qf only plain), grind only plain)
+    go (inr less) later = later less (omega (after, before))
+
+pub jamo-plain : (k : Bool) (c : ℕ) → 0x1100 ≤ c → c < 0x1200 → (decomposition k c ≡ [ c ]) × (ccc c ≡ 0)
+jamo-plain k c =
+    plain_at k 256 0x1100 c (sym (with_slow λ a b c d. plain_from a b c d k 0x1100 256) ∙ jamo_plain k)
+
+-- What the laws need of a pair.
+abbrev IsTrue : Bool → (a b p : ℕ) → Type 0
+IsTrue k a b p = (ccc p ≡ 0) × (decomposition k p ≡ decomposition k a ++ decomposition k b)
+
+firsts_true : (k : Bool) (firsts : List (ℕ × ℕ)) (a b p : ℕ) →
+    are_true ccc decomposition composite is_second k b firsts ≡ true → composite_in firsts a ≡ some p → IsTrue k a b p
+firsts_true _ [] _ _ _ _ is = absurd (cc only is)
+firsts_true k (it ∷ rest) a b p fine is =
+    go (eqb it.0 a) refl is (firsts_true k rest a b p (grind_qf only fine))
+  where
+    go : (z : Bool) → eqb it.0 a ≡ z → cond z (some it.1) (composite_in rest a) ≡ some p →
+        (composite_in rest a ≡ some p → IsTrue k a b p) → IsTrue k a b p
+    go true here is _ =
+        let same_a : it.0 ≡ a = grind only here in
+        let same_p : it.1 ≡ p = cc only is in
+        let parts : decomposition k it.1 ≡ decomposition k it.0 ++ decomposition k b =
+          (text_eq-eq (decomposition k it.1) (decomposition k it.0 ++ decomposition k b)).0 (grind_qf only fine) in
+        let class : ccc it.1 ≡ 0 = grind only fine in
+        (ap ccc (sym same_p) ∙ class,
+        ap (decomposition k) (sym same_p) ∙ parts ∙ ap (λ it. decomposition k it ++ decomposition k b) same_a)
+    go false _ is later = later is
+
+groups_true : (k : Bool) (groups : List (ℕ × List (ℕ × ℕ))) (a b p : ℕ) →
+    all_true ccc decomposition composite is_second k groups ≡ true → listed_composite groups a b ≡ some p →
+    IsTrue k a b p
+groups_true _ [] _ _ _ _ is = absurd (cc only is)
+groups_true k (group ∷ rest) a b p fine is =
+    go (eqb group.0 b) refl is (groups_true k rest a b p (grind_qf only fine))
+  where
+    go : (z : Bool) → eqb group.0 b ≡ z → cond z (composite_in group.1 a) (listed_composite rest a b) ≡ some p →
+        (listed_composite rest a b ≡ some p → IsTrue k a b p) → IsTrue k a b p
+    go true here is _ =
+        let same : group.0 ≡ b = grind only here in
+        firsts_true k group.1 a b p
+          (subst (λ b. are_true ccc decomposition composite is_second k b group.1 ≡ true) same (grind_qf only fine)) is
+    go false _ is later = later is
+
+compositions_true : (k : Bool) → all_true ccc decomposition composite is_second k compositions ≡ true
+compositions_true false = sym (with_slow λ a b c d. all_true a b c d false compositions) ∙ canonical_true
+compositions_true true = sym (with_slow λ a b c d. all_true a b c d true compositions) ∙ compatible_true
+
+hangul_true : (k : Bool) (a b p : ℕ) → hangul_composite a b ≡ some p → IsTrue k a b p
+hangul_true k a b p is = elim (hangul_means a b p is) [
+    inl (l, v, less_l, less_v, is_a, is_b, is_p, syllable) ↦
+      (syllable-class p syllable,
+      syllable-parts k p syllable ∙ ap jamo is_p ∙ jamo-vowel l v less_l less_v
+      ∙ sym
+          (rw ((jamo-plain k a (omega (is_a, less_l)) (omega (is_a, less_l))).0,
+              (jamo-plain k b (omega (is_b, less_v)) (omega (is_b, less_v))).0, is_a, is_b) refl))
+  | inr (t, some_t, less_t, is_b, is_p, no_last, syllable_a, syllable) ↦
+      (syllable-class p syllable,
+      syllable-parts k p syllable ∙ ap jamo is_p
+      ∙ jamo-consonant a t (syllable-range a syllable_a).0 no_last some_t less_t
+      ∙ sym
+          (rw (syllable-parts k a syllable_a,
+              (jamo-plain k b (omega (is_b, less_t)) (omega (is_b, less_t))).0, is_b) refl))
+  ]
+
+pair_true : (k : Bool) (a b p : ℕ) → composite a b ≡ some p → IsTrue k a b p
+unfolding composite
+pair_true k a b p is = go (hangul_composite a b) refl is
+  where
+    go : (found : Option ℕ) → hangul_composite a b ≡ found →
+        elim found [ some p ↦ some p | none ↦ listed_composite compositions a b ] ≡ some p → IsTrue k a b p
+    go (some _) found is = hangul_true k a b p (found ∙ is)
+    go none _ is = groups_true k compositions a b p (compositions_true k) is
+
+pub facts : (k : Bool) → Facts k
+facts k =
+    record {
+      first = λ c. (every k c).first;
+      atoms = λ c. (every k c).atoms;
+      ordered = λ c. (every k c).ordered;
+      splits = λ a b p is. (pair_true k a b p is).1;
+      starters = λ a b p is. (pair_true k a b p is).0;
+      short = λ c. (every k c).short;
+      shape = λ c. (every k c).shape;
+    }

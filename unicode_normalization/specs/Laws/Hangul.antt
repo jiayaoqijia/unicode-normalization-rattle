@@ -1,0 +1,79 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The arithmetic of Hangul syllables and their jamo.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use hangul_composite, is_syllable, jamo
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub syllable-range : (c : ℕ) → is_syllable c ≡ true → (0xAC00 ≤ c) × (c < 0xD7A4)
+unfolding is_syllable
+syllable-range c is = (grind only is, grind only is)
+
+pub is-syllable : (c : ℕ) → 0xAC00 ≤ c → c < 0xD7A4 → is_syllable c ≡ true
+unfolding is_syllable
+is-syllable c low high = grind only (low, high)
+
+pub jamo-vowel : (l v : ℕ) → l < 19 → v < 21 → jamo (0xAC00 + (l * 21 + v) * 28) ≡ [ 0x1100 + l, 0x1161 + v ]
+unfolding jamo
+jamo-vowel l v less_l less_v =
+    let i : ℕ = 0xAC00 + (l * 21 + v) * 28 - 0xAC00 in
+    let is : i ≡ (l * 21 + v) * 28 = omega in
+    let last : i % 28 ≡ 0 = omega in
+    let first : i / 588 ≡ l = omega in
+    let second : i % 588 / 28 ≡ v = omega in
+    rw (last, first, second) refl
+
+pub jamo-consonant : (a t : ℕ) → 0xAC00 ≤ a → (a - 0xAC00) % 28 ≡ 0 → 0 < t → t < 28 →
+    jamo (a + t) ≡ jamo a ++ [ 0x11A7 + t ]
+unfolding jamo
+jamo-consonant a t is_s no_last some_t less =
+    let last : (a + t - 0xAC00) % 28 ≡ t = omega in
+    let first : (a + t - 0xAC00) / 588 ≡ (a - 0xAC00) / 588 = omega in
+    let second : (a + t - 0xAC00) % 588 / 28 ≡ (a - 0xAC00) % 588 / 28 = omega in
+    let other : eqb t 0 ≡ false = grind in
+    rw (last, first, second, no_last, other) refl
+
+pub hangul_means : (a b p : ℕ) → hangul_composite a b ≡ some p →
+    ((l v : ℕ) × (l < 19) × (v < 21) × (a ≡ 0x1100 + l) × (b ≡ 0x1161 + v) × (p ≡ 0xAC00 + (l * 21 + v) * 28)
+        × (is_syllable p ≡ true))
+      ⊎ ((t : ℕ) × (0 < t) × (t < 28) × (b ≡ 0x11A7 + t) × (p ≡ a + t) × ((a - 0xAC00) % 28 ≡ 0)
+        × (is_syllable a ≡ true) × (is_syllable p ≡ true))
+unfolding hangul_composite
+hangul_means a b p is = go (leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176) refl
+    (is_syllable a && eqb ((a - 0xAC00) % 28) 0 && ltb 0x11A7 b && ltb b 0x11C3) refl is
+  where
+    go : (v : Bool) → leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176 ≡ v →
+        (t : Bool) → is_syllable a && eqb ((a - 0xAC00) % 28) 0 && ltb 0x11A7 b && ltb b 0x11C3 ≡ t →
+        cond v (some (0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28)) (cond t (some (a + (b - 0x11A7))) none)
+          ≡ some p →
+        ((l v : ℕ) × (l < 19) × (v < 21) × (a ≡ 0x1100 + l) × (b ≡ 0x1161 + v) × (p ≡ 0xAC00 + (l * 21 + v) * 28)
+            × (is_syllable p ≡ true))
+          ⊎ ((t : ℕ) × (0 < t) × (t < 28) × (b ≡ 0x11A7 + t) × (p ≡ a + t) × ((a - 0xAC00) % 28 ≡ 0)
+            × (is_syllable a ≡ true) × (is_syllable p ≡ true))
+    go true vowel _ _ is =
+        let low_a : 0x1100 ≤ a = grind only vowel in
+        let high_a : a < 0x1113 = grind only vowel in
+        let low_b : 0x1161 ≤ b = grind only vowel in
+        let high_b : b < 0x1176 = grind only vowel in
+        let is_p : 0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28 ≡ p = cc only is in
+        inl
+          (a - 0x1100, b - 0x1161, omega only (low_a, high_a), omega only (low_b, high_b), omega only low_a,
+          omega only low_b, sym is_p, is-syllable p (omega only is_p) (omega only (is_p, high_a, high_b)))
+    go false _ true consonant is =
+        let syllable : is_syllable a ≡ true = grind_qf only consonant in
+        let range = syllable-range a syllable in
+        let no_last : (a - 0xAC00) % 28 ≡ 0 = grind only consonant in
+        let low_b : 0x11A7 < b = grind only consonant in
+        let high_b : b < 0x11C3 = grind only consonant in
+        let is_p : a + (b - 0x11A7) ≡ p = cc only is in
+        inr
+          (b - 0x11A7, omega only low_b, omega only (low_b, high_b), omega only low_b, sym is_p, no_last, syllable,
+          is-syllable p (omega only (range.0, is_p)) (omega only (range.0, range.1, is_p, no_last, low_b, high_b)))
+    go false _ false _ is = absurd (cc only is)

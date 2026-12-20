@@ -1,0 +1,230 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The forms of a text of Unicode scalar values are texts of scalar values, so their UTF-8 is valid. The tables have
+-- only scalar values, which the checker computes.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, composite_in, decompose, decomposition, form, hangul_composite, is_syllable, jamo,
+    is_blocked, listed_composite, mapped, nfc, nfd, nfkc, nfkd, order, put
+from Rattle.unicode_normalization.specs.Data use canonical, compatible, compositions
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev is_scalar : ℕ → Bool
+is_scalar c = ltb c 0xD800 || (leb 0xE000 c && ltb c 0x110000)
+
+abbrev all_scalars : List ℕ → Bool
+all_scalars [] = true
+all_scalars (c ∷ rest) = is_scalar c && all_scalars rest
+
+abbrev entries_scalar : List (ℕ × List ℕ) → Bool
+entries_scalar [] = true
+entries_scalar (entry ∷ rest) = all_scalars entry.1 && entries_scalar rest
+
+abbrev pairs_scalar : List (ℕ × ℕ) → Bool
+pairs_scalar [] = true
+pairs_scalar (pair ∷ rest) = is_scalar pair.1 && pairs_scalar rest
+
+abbrev groups_scalar : List (ℕ × List (ℕ × ℕ)) → Bool
+groups_scalar [] = true
+groups_scalar (group ∷ rest) = pairs_scalar group.1 && groups_scalar rest
+
+-- ---- What the checker computes
+
+canonical_scalar : entries_scalar canonical ≡ true
+unfolding canonical
+canonical_scalar = refl
+
+compatible_scalar : entries_scalar compatible ≡ true
+unfolding compatible
+compatible_scalar = refl
+
+compositions_scalar : groups_scalar compositions ≡ true
+unfolding compositions
+compositions_scalar = refl
+
+-- ---- Lists
+
+scalar_is : (c : ℕ) → is_scalar c ≡ true → IsScalar c
+scalar_is c is = go (ltb c 0xD800) refl
+  where
+    go : (b : Bool) → ltb c 0xD800 ≡ b → IsScalar c
+    go true low = inl (grind only low)
+    go false high = inr (grind only (is, high))
+
+all_is : (text : List ℕ) → all_scalars text ≡ true → AreScalars text
+all_is [] _ = tt
+all_is (c ∷ rest) is = (scalar_is c (grind_qf only is), all_is rest (grind_qf only is))
+
+pub scalars-append : (a b : List ℕ) → AreScalars a → AreScalars b → AreScalars (a ++ b)
+scalars-append [] _ _ later = later
+scalars-append (c ∷ a) b (first, rest) later = (first, scalars-append a b rest later)
+
+scalars-split : (a b : List ℕ) → AreScalars (a ++ b) → AreScalars a × AreScalars b
+scalars-split [] _ all = (tt, all)
+scalars-split (c ∷ a) b (first, rest) = let (x, y) = scalars-split a b rest in ((first, x), y)
+
+put-scalars : (c : ℕ) (text : List ℕ) → IsScalar c → AreScalars text → AreScalars (put c text)
+unfolding put
+put-scalars c [] is _ = (is, tt)
+put-scalars c (d ∷ text) is (first, rest) =
+    go (is_reorderable_b c d) (put-scalars c text is rest)
+  where
+    is_reorderable_b : ℕ → ℕ → Bool
+    is_reorderable_b = Rattle.unicode_normalization.specs.is_reorderable
+    go : (b : Bool) → AreScalars (put c text) → AreScalars (cond b (d ∷ put c text) (c ∷ d ∷ text))
+    go true later = (first, later)
+    go false _ = (is, (first, rest))
+
+pub order-scalars : (text : List ℕ) → AreScalars text → AreScalars (order text)
+unfolding order
+order-scalars [] _ = tt
+order-scalars (c ∷ text) (first, rest) = put-scalars c (order text) first (order-scalars text rest)
+
+-- ---- Decomposing
+
+mapped-scalars : (list : List (ℕ × List ℕ)) (c : ℕ) (otherwise : List ℕ) → entries_scalar list ≡ true →
+    AreScalars otherwise → AreScalars (mapped list c otherwise)
+mapped-scalars [] _ _ _ alone = alone
+mapped-scalars (entry ∷ rest) c otherwise all alone =
+    go (eqb entry.0 c) (mapped-scalars rest c otherwise (grind_qf only all) alone)
+  where
+    go : (b : Bool) → AreScalars (mapped rest c otherwise) → AreScalars (cond b entry.1 (mapped rest c otherwise))
+    go true _ = all_is entry.1 (grind_qf only all)
+    go false later = later
+
+jamo-scalars : (c : ℕ) → is_syllable c ≡ true → AreScalars (jamo c)
+unfolding is_syllable jamo
+jamo-scalars c is =
+    let low : 0xAC00 ≤ c = grind only is in
+    let high : c < 0xD7A4 = grind only is in
+    let l : 0x1100 + (c - 0xAC00) / 588 < 0xD800 = omega only (low, high) in
+    let v : 0x1161 + (c - 0xAC00) % 588 / 28 < 0xD800 = omega only (low, high) in
+    let t : 0x11A7 + (c - 0xAC00) % 28 < 0xD800 = omega only (low, high) in
+    go (eqb ((c - 0xAC00) % 28) 0) l v t
+  where
+    go : (e : Bool) → 0x1100 + (c - 0xAC00) / 588 < 0xD800 → 0x1161 + (c - 0xAC00) % 588 / 28 < 0xD800 →
+        0x11A7 + (c - 0xAC00) % 28 < 0xD800 →
+        AreScalars ([ 0x1100 + (c - 0xAC00) / 588, 0x1161 + (c - 0xAC00) % 588 / 28 ] ++ cond e [] [ 0x11A7 + (c - 0xAC00) % 28 ])
+    go true l v _ = (inl l, (inl v, tt))
+    go false l v t = (inl l, (inl v, (inl t, tt)))
+
+canonical-scalars : (c : ℕ) → IsScalar c → AreScalars (cond (is_syllable c) (jamo c) (mapped canonical c [ c ]))
+canonical-scalars c is = go (is_syllable c) refl
+  where
+    go : (b : Bool) → is_syllable c ≡ b → AreScalars (cond b (jamo c) (mapped canonical c [ c ]))
+    go true syllable = jamo-scalars c syllable
+    go false _ = mapped-scalars canonical c [ c ] canonical_scalar (is, tt)
+
+pub decomposition-scalars : (k : Bool) (c : ℕ) → IsScalar c → AreScalars (decomposition k c)
+unfolding decomposition
+decomposition-scalars false c is = canonical-scalars c is
+decomposition-scalars true c is = mapped-scalars compatible c _ compatible_scalar (canonical-scalars c is)
+
+pub decompose-scalars : (k : Bool) (text : List ℕ) → AreScalars text → AreScalars (decompose k text)
+unfolding decompose
+decompose-scalars _ [] _ = tt
+decompose-scalars k (c ∷ text) (first, rest) =
+    scalars-append (decomposition k c) (decompose k text) (decomposition-scalars k c first) (decompose-scalars k text rest)
+
+-- ---- Composing
+
+in-scalar : (pairs : List (ℕ × ℕ)) (a p : ℕ) → pairs_scalar pairs ≡ true → composite_in pairs a ≡ some p → IsScalar p
+in-scalar [] _ _ _ found = absurd (cc only found)
+in-scalar (pair ∷ rest) a p all found = go (eqb pair.0 a) refl (in-scalar rest a p (grind_qf only all))
+  where
+    go : (b : Bool) → eqb pair.0 a ≡ b → (composite_in rest a ≡ some p → IsScalar p) → IsScalar p
+    go true is _ =
+        let same : some pair.1 ≡ some p = rw is at found in
+        subst IsScalar (cc only same) (scalar_is pair.1 (grind_qf only all))
+    go false isn't later = later (rw isn't at found)
+
+listed-scalar : (groups : List (ℕ × List (ℕ × ℕ))) (a b p : ℕ) → groups_scalar groups ≡ true →
+    listed_composite groups a b ≡ some p → IsScalar p
+listed-scalar [] _ _ _ _ found = absurd (cc only found)
+listed-scalar (group ∷ rest) a b p all found = go (eqb group.0 b) refl (listed-scalar rest a b p (grind_qf only all))
+  where
+    go : (e : Bool) → eqb group.0 b ≡ e → (listed_composite rest a b ≡ some p → IsScalar p) → IsScalar p
+    go true is _ = in-scalar group.1 a p (grind_qf only all) (rw is at found)
+    go false isn't later = later (rw isn't at found)
+
+hangul-scalar : (a b p : ℕ) → hangul_composite a b ≡ some p → IsScalar p
+unfolding hangul_composite is_syllable
+hangul-scalar a b p found = go (leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176) refl
+  where
+    go : (e : Bool) → leb 0x1100 a && ltb a 0x1113 && leb 0x1161 b && ltb b 0x1176 ≡ e → IsScalar p
+    go true is =
+        let same : some (0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28) ≡ some p = rw is at found in
+        let value : 0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28 ≡ p = cc only same in
+        inl (grind only (is, value))
+    go false isn't =
+        let later : cond (leb 0xAC00 a && ltb a 0xD7A4 && eqb ((a - 0xAC00) % 28) 0 && ltb 0x11A7 b && ltb b 0x11C3)
+              (some (a + (b - 0x11A7))) none ≡ some p = rw isn't at found in
+        inl (grind only (later))
+
+pub composite-scalar : (a b p : ℕ) → composite a b ≡ some p → IsScalar p
+unfolding composite
+composite-scalar a b p found = go (hangul_composite a b) refl
+  where
+    go : (o : Option ℕ) → hangul_composite a b ≡ o → IsScalar p
+    go (some q) is = hangul-scalar a b p (is ∙ cc only (rw is at found))
+    go none isn't = listed-scalar compositions a b p compositions_scalar (rw isn't at found)
+
+after-scalars : (l : ℕ) (between text : List ℕ) → IsScalar l → AreScalars between → AreScalars text →
+    AreScalars (compose_after l between text)
+unfolding compose_after
+after-scalars l between [] is marks _ = (is, marks)
+after-scalars l between (c ∷ text) is marks (first, rest) =
+    go (is_blocked between c) refl (λ p one. after-scalars p between text one marks rest)
+      (after-scalars c [] text first tt rest)
+      (after-scalars l (between ++ [ c ]) text is (scalars-append between [ c ] marks (first, tt)) rest)
+  where
+    starts : (e : Bool) → AreScalars (compose_after c [] text) → AreScalars (compose_after l (between ++ [ c ]) text) →
+        AreScalars (cond e (l ∷ (between ++ compose_after c [] text)) (compose_after l (between ++ [ c ]) text))
+    starts true with_c _ = (is, scalars-append between (compose_after c [] text) marks with_c)
+    starts false _ with_both = with_both
+    go : (blocked : Bool) → is_blocked between c ≡ blocked →
+        ((p : ℕ) → IsScalar p → AreScalars (compose_after p between text)) →
+        AreScalars (compose_after c [] text) → AreScalars (compose_after l (between ++ [ c ]) text) →
+        AreScalars (elim (cond blocked none (composite l c)) [
+          some p ↦ compose_after p between text
+        | none ↦
+            cond (eqb (ccc c) 0) (l ∷ (between ++ compose_after c [] text)) (compose_after l (between ++ [ c ]) text)
+        ])
+    go true _ _ with_c with_both = starts (eqb (ccc c) 0) with_c with_both
+    go false _ with_p with_c with_both = pick (composite l c) refl
+      where
+        pick : (o : Option ℕ) → composite l c ≡ o →
+            AreScalars (elim o [
+              some p ↦ compose_after p between text
+            | none ↦
+                cond (eqb (ccc c) 0) (l ∷ (between ++ compose_after c [] text)) (compose_after l (between ++ [ c ]) text)
+            ])
+        pick (some p) found = with_p p (composite-scalar l c p found)
+        pick none _ = starts (eqb (ccc c) 0) with_c with_both
+
+pub compose-scalars : (text : List ℕ) → AreScalars text → AreScalars (compose text)
+unfolding compose
+compose-scalars [] _ = tt
+compose-scalars (c ∷ text) (first, rest) = go (eqb (ccc c) 0) (compose-scalars text rest)
+  where
+    go : (e : Bool) → AreScalars (compose text) → AreScalars (cond e (compose_after c [] text) (c ∷ compose text))
+    go true _ = after-scalars c [] text first tt rest
+    go false later = (first, later)
+
+-- The forms of a text of scalar values are texts of scalar values.
+pub form-scalars : (k composed : Bool) (text : List ℕ) → AreScalars text → AreScalars (form k composed text)
+unfolding form nfd nfkd nfc nfkc
+form-scalars false false text all = order-scalars (decompose false text) (decompose-scalars false text all)
+form-scalars true false text all = order-scalars (decompose true text) (decompose-scalars true text all)
+form-scalars false true text all =
+    compose-scalars (order (decompose false text)) (order-scalars (decompose false text) (decompose-scalars false text all))
+form-scalars true true text all =
+    compose-scalars (order (decompose true text)) (order-scalars (decompose true text) (decompose-scalars true text all))

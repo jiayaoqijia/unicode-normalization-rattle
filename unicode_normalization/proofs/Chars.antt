@@ -1,0 +1,81 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Calling a function with each character of a decomposition.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Chars ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.unicode_normalization.crate.needs use
+    char-decompose-loop-part-init-goal, char-decompose-loop-part-preserved-goal, char-decompose-returns-goal,
+    char-decompose-returns-then-is_syllable-goal, char-decompose-returns-then-is_whole-goal
+from Rattle.unicode_normalization.specs use decomposition, is_syllable
+from Rattle.unicode_normalization.specs.Calls use Emits
+from Rattle.unicode_normalization.specs.Iterating use optional
+from Rattle.unicode_normalization.specs.Laws.Tables use syllable-parts
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub char-decompose-returns-then-is_whole {𝓁} : char-decompose-returns-then-is_whole-goal {𝓁}
+char-decompose-returns-then-is_whole g known =
+    let c = known.args.c in
+    let after = known.borrow-emit_char.new in
+    let alone : decomposition known.args.table c ≡ [ c ] =
+      ap (λ it. decomposition it.compatible it.c) (sym known.row-row.ensures.value)
+      ∙ known.is_whole.ensures.value.0 known.if-is_whole.is ∙ ap (λ it. [ it.c ]) known.row-row.ensures.value in
+    (after,
+    subst (λ text. Emits g.F-FnMut.post known.args.emit_char text after) (sym alone)
+      (after, known.emit_char.ensures.value, record { lower = refl }))
+
+pub char-decompose-returns-then-is_syllable {𝓁} : char-decompose-returns-then-is_syllable-goal {𝓁}
+char-decompose-returns-then-is_syllable g known =
+    let c = known.args.c in
+    let is : is_syllable c ≡ true =
+      ap (λ it. is_syllable it.c) (sym known.row-row.ensures.value) ∙ sym known.is_syllable.ensures.value
+      ∙ known.if-is_syllable.is in
+    let parts : decomposition known.args.table c ≡ known.jamo-l.result.0 ∷ known.jamo-l.result.1
+            ∷ optional known.jamo-l.result.2
+      = syllable-parts known.args.table c is ∙ known.jamo-l.ensures.parts in
+    let middle = known.borrow-emit_char-then-is_syllable.new in
+    let last = known.borrow-emit_char-then-is_syllable-2.new in
+    let first = known.emit_char-then-is_syllable.ensures.value in
+    let second = known.emit_char-then-is_syllable-2.ensures.value in
+    elim known.after-match-t.branch [
+      inl way ↦
+        let after = way.borrow-emit_char-in-Some.new in
+        (after,
+        subst (λ text. Emits g.F-FnMut.post known.args.emit_char text after)
+          (ap (λ it. known.jamo-l.result.0 ∷ known.jamo-l.result.1 ∷ optional it) (sym way.in-Some.is) ∙ sym parts)
+          (middle, first, (last, second, (after, way.emit_char-in-Some.ensures.value, record { lower = refl }))))
+    | inr way ↦
+        (last,
+        subst (λ text. Emits g.F-FnMut.post known.args.emit_char text last)
+          (ap (λ it. known.jamo-l.result.0 ∷ known.jamo-l.result.1 ∷ optional it) (sym way.in-None.is) ∙ sym parts)
+          (middle, first, (last, second, record { lower = refl })))
+    ]
+
+pub char-decompose-loop-part-init {𝓁} : char-decompose-loop-part-init-goal {𝓁}
+char-decompose-loop-part-init g known after emits =
+    let parts : known.into_iter.result ≡ decomposition known.args.table known.args.c =
+      known.into_iter.ensures.value ∙ known.parts.ensures.value
+      ∙ ap (λ it. decomposition it.compatible it.c) known.row-row.ensures.value in
+    subst (λ text. Emits g.F-FnMut.post known.args.emit_char text after) parts emits
+
+pub char-decompose-loop-part-preserved {𝓁} : char-decompose-loop-part-preserved-goal {𝓁}
+char-decompose-loop-part-preserved g known after emits =
+    let taken : known.loop-part.part-iterator ≡ known.in-Some-next.field-0.now ∷ known.borrow-next.new =
+      grind only (known.next.ensures.value, known.in-Some-next.is) in
+    known.loop-part.invariant after
+      (subst (λ text. Emits g.F-FnMut.post known.loop-part.emit_char text after) (sym taken)
+        (known.borrow-emit_char-2.new, known.emit_char-2.ensures.value, emits))
+
+pub char-decompose-returns {𝓁} : char-decompose-returns-goal {𝓁}
+char-decompose-returns g known =
+    let ended : known.loop-part.part-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None-next.is) in
+    (known.loop-part.emit_char,
+    known.loop-part.invariant known.loop-part.emit_char
+      (subst (λ text. Emits g.F-FnMut.post known.loop-part.emit_char text known.loop-part.emit_char) (sym ended)
+        (record { lower = refl })))

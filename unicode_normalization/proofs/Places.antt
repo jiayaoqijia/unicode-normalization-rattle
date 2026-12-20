@@ -1,0 +1,15 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Where the code looks for a pair.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+
+abbrev pub salt_place : (key : ℕ) → ℕ
+salt_place key = key * 2654435769 % 2 ^ 32 / 2 ^ 22
+
+abbrev pub slot_place : (key salt : ℕ) → ℕ
+slot_place key salt = key * (2246822507 + 2 * salt) % 2 ^ 32 / 2 ^ 22
+
+abbrev pub key_of : ℕ → ℕ → ℕ
+key_of a b = (a * 2654435761 % 2 ^ 32 + b) % 2 ^ 32

@@ -1,0 +1,96 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the iterators give. They read their source a piece at a time, so a clause speaks of what has been read, and of
+-- any text that may follow.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Drains, Steps, Yields, YieldsThen
+from Rattle.core.specs.Traits.Iterator.Ending use IsFinite, Remaining
+from Rattle.unicode_normalization.specs use form, quick_check
+from Rattle.unicode_normalization.types use Maybe, No, Yes, quick-IsNormalized as IsNormalized
+from RattleOwnership.References use MutValue
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The source, whether it has ended, and a character that was read from it and not yet used.
+pub record Reading (S : Type 0) : Type 0 where
+  pub source : S
+  pub has_ended : Bool
+  pub unread : Option ℕ
+
+-- An iterator of this crate: the kind of its form, what it reads, and the characters that it gives before it reads on.
+pub record Progress (S : Type 0) : Type 0 where
+  pub compatible : Bool
+  pub reading : Reading S
+  pub ready : List ℕ
+
+abbrev pub started : {S : Type 0} → (compatibly : Bool) → S → Progress S
+started compatibly source =
+    record {
+      compatible = compatibly;
+      reading = record { source = source; has_ended = false; unread = none };
+      ready = [];
+    }
+
+abbrev pub optional : Option ℕ → List ℕ
+optional none = []
+optional (some c) = [ c ]
+
+mod _ {ℓ} {S : Type 0} (steps : Steps {ℓ} S ℕ) where
+  -- The source gave these characters, and perhaps its end. Nothing reads on after that.
+  abbrev pub Reads : (before : Reading S) (given : List ℕ) (after : Reading S) → Type ℓ
+  Reads before given after = go before.has_ended after.has_ended
+    where
+      go : Bool → Bool → Type ℓ
+      go false false = Yields steps before.source given after.source
+      go false true = YieldsThen steps before.source given none after.source
+      go true true = Lift {0, ℓ} ((before.source ≡ after.source) × (given ≡ []))
+      go true false = Lift {0, ℓ} ⊥
+
+  -- These characters were read and used.
+  abbrev pub Takes : (before : Reading S) (taken : List ℕ) (after : Reading S) → Type ℓ
+  Takes before taken after =
+      (given : List ℕ) × Reads before given after
+        × Lift {0, ℓ} (optional before.unread ++ given ≡ taken ++ optional after.unread)
+
+  -- One call of `next`. What the iterator gives and holds is the form of what it took, for every text that follows.
+  abbrev pub Normalizes : (composed : Bool) → Steps {ℓ} (Progress S) ℕ
+  Normalizes composed before item after =
+      (taken : List ℕ) × Takes before.reading taken after.reading × Lift {0, ℓ} (IsStep taken)
+    where
+      IsStep : List ℕ → Type 0
+      IsStep taken =
+          (after.compatible ≡ before.compatible)
+            × ((text : List ℕ) → (after.reading.has_ended ≡ true → text ≡ []) →
+              before.ready ++ form before.compatible composed (taken ++ (optional after.reading.unread ++ text))
+                ≡ optional item
+                  ++ (after.ready ++ form before.compatible composed (optional after.reading.unread ++ text)))
+            × (item ≡ none →
+              (after.reading.has_ended ≡ true) × (after.reading.unread ≡ none) × (after.ready ≡ []))
+            × (item ≢ none → length after.ready < length before.ready + 18 * length taken)
+
+  -- What a quick check says: it read the whole text, or a start of it that is enough for a No.
+  abbrev pub Checks : (compatibly composed : Bool) → S → IsNormalized → Type ℓ
+  Checks compatibly composed source result =
+      (read : List ℕ) × (Drains steps source read ⊎ (Lift {0, ℓ} (result ≡ No) × (after : S) × Yields steps source read after))
+        × Lift {0, ℓ}
+          ((text : List ℕ) → (result ≢ No → text ≡ []) → quick_check compatibly composed (read ++ text) ≡ result)
+
+mod _ {ℓ μ} {S : Type 0} {steps : Steps {ℓ} S ℕ} (remaining : Remaining steps) where
+  -- A call of `next` ends if the source does, where it hasn't already. `next_ends` is the source's own `total_if`.
+  abbrev pub Ends : (next_ends : MutValue S → Type μ) → Reading S → Type μ
+  Ends next_ends it =
+      (it.has_ended ≡ false → IsFinite remaining it.source)
+        × ((source : MutValue S) → IsFinite remaining source.old → next_ends source)
+
+mod _ {ℓ} {S : Type 0} {steps : Steps {ℓ} S ℕ} (remaining : Remaining steps) where
+  -- No more characters than this are to come. The longest decomposition has 18.
+  abbrev pub at_most : Progress S → ℕ
+  at_most it =
+      length it.ready
+        + 18 * (length (optional it.reading.unread) + cond it.reading.has_ended 0 (remaining.at_most it.reading.source))

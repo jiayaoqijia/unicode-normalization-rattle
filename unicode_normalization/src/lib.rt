@@ -1,0 +1,103 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Unicode normalization (UAX #15), with the interface of the Rust crate `unicode-normalization`.
+
+#![targets("x86_64-linux")]
+
+mod forms;
+mod pairs;
+mod quick;
+mod segment;
+mod table;
+mod tables;
+
+pub mod char;
+
+use std::str::Chars;
+
+pub use forms::{Decompositions, Recompositions};
+pub use quick::{
+    IsNormalized, is_nfc, is_nfc_quick, is_nfd, is_nfd_quick, is_nfkc, is_nfkc_quick, is_nfkd, is_nfkd_quick,
+};
+pub use tables::UNICODE_VERSION;
+
+ghost { from Rattle.unicode_normalization.specs.Iterating use started };
+
+/// The normalization forms of a text. Each iterator reads the text's characters from `reads`.
+pub trait UnicodeNormalization<I: Iterator<Item = char> + Drop> {
+    /// The iterator of the text's characters.
+    ghost reads: { Self → I };
+
+    /// NFD: the canonical decomposition, in canonical order.
+    fn nfd(self) -> Decompositions<I>
+        ensures { result ≡ started false (reads self) };
+
+    /// NFKD: the compatibility decomposition, in canonical order.
+    fn nfkd(self) -> Decompositions<I>
+        ensures { result ≡ started true (reads self) };
+
+    /// NFC: the canonical decomposition, composed again.
+    fn nfc(self) -> Recompositions<I>
+        ensures { result ≡ started false (reads self) };
+
+    /// NFKC: the compatibility decomposition, composed.
+    fn nfkc(self) -> Recompositions<I>
+        ensures { result ≡ started true (reads self) };
+}
+
+impl<'a> UnicodeNormalization<Chars<'a>> for &'a str {
+    ghost reads = { λ s. s.now };
+
+    #[inline]
+    #[total]
+    fn nfd(self) -> Decompositions<Chars<'a>> {
+        Decompositions::new_canonical(self.chars())
+    }
+
+    #[inline]
+    #[total]
+    fn nfkd(self) -> Decompositions<Chars<'a>> {
+        Decompositions::new_compatible(self.chars())
+    }
+
+    #[inline]
+    #[total]
+    fn nfc(self) -> Recompositions<Chars<'a>> {
+        Recompositions::new_canonical(self.chars())
+    }
+
+    #[inline]
+    #[total]
+    fn nfkc(self) -> Recompositions<Chars<'a>> {
+        Recompositions::new_compatible(self.chars())
+    }
+}
+
+impl<I: Iterator<Item = char> + Drop> UnicodeNormalization<I> for I {
+    ghost reads = { λ it. it };
+
+    #[inline]
+    #[total]
+    fn nfd(self) -> Decompositions<I> {
+        Decompositions::new_canonical(self)
+    }
+
+    #[inline]
+    #[total]
+    fn nfkd(self) -> Decompositions<I> {
+        Decompositions::new_compatible(self)
+    }
+
+    #[inline]
+    #[total]
+    fn nfc(self) -> Recompositions<I> {
+        Recompositions::new_canonical(self)
+    }
+
+    #[inline]
+    #[total]
+    fn nfkc(self) -> Recompositions<I> {
+        Recompositions::new_compatible(self)
+    }
+}

@@ -1,0 +1,178 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The lists of the data as search trees, and the definition's functions on single characters with these trees.
+
+from Prim.Native.Nat use ℕ
+from Rattle.unicode_normalization.specs use
+    ccc, class_in, composite, composite_in, decomposition, hangul_composite, has_second, is_second, is_syllable, jamo,
+    listed_composite, mapped
+from Rattle.unicode_normalization.specs.Data use canonical, classes, compatible, compositions
+from Rattle.unicode_normalization.specs.Laws.Trees use Tree, entries, find, find_is, grow, is_sorted, pick
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The trees
+
+unfoldable pub class_tree : Tree (ℕ × ℕ × ℕ)
+class_tree = (grow 10 classes).0
+
+unfoldable pub canonical_tree : Tree (ℕ × List ℕ)
+canonical_tree = (grow 12 canonical).0
+
+unfoldable pub compatible_tree : Tree (ℕ × List ℕ)
+compatible_tree = (grow 12 compatible).0
+
+unfoldable pub second_tree : Tree (ℕ × List (ℕ × ℕ))
+second_tree = (grow 7 compositions).0
+
+class_entries : entries class_tree ≡ classes
+unfolding class_tree classes
+class_entries = refl
+
+canonical_entries : entries canonical_tree ≡ canonical
+unfolding canonical_tree canonical
+canonical_entries = refl
+
+compatible_entries : entries compatible_tree ≡ compatible
+unfolding compatible_tree compatible
+compatible_entries = refl
+
+second_entries : entries second_tree ≡ compositions
+unfolding second_tree compositions
+second_entries = refl
+
+pub class_sorted : is_sorted (λ it. it.0) (λ it. it.1) (λ it. it.2) 0 0x110000 class_tree ≡ true
+unfolding class_tree classes
+class_sorted = refl
+
+pub canonical_sorted : is_sorted (λ it. it.0) (λ it. it.0) (λ it. it.1) 0 0x110000 canonical_tree ≡ true
+unfolding canonical_tree canonical
+canonical_sorted = refl
+
+pub compatible_sorted : is_sorted (λ it. it.0) (λ it. it.0) (λ it. it.1) 0 0x110000 compatible_tree ≡ true
+unfolding compatible_tree compatible
+compatible_sorted = refl
+
+pub second_sorted : is_sorted (λ it. it.0) (λ it. it.0) (λ it. it.1) 0 0x110000 second_tree ≡ true
+unfolding second_tree compositions
+second_sorted = refl
+
+-- ---- The same functions, faster
+
+unfoldable pub fast_class : ℕ → ℕ
+fast_class c = find (λ it. it.0) (λ it. it.1) (λ it. it.2) class_tree c 0
+
+unfoldable pub fast_mapped : Tree (ℕ × List ℕ) → ℕ → List ℕ → List ℕ
+fast_mapped = find (λ it. it.0) (λ it. it.0) (λ it. it.1)
+
+unfoldable pub fast_decomposition : (compatibly : Bool) → ℕ → List ℕ
+fast_decomposition false c = cond (is_syllable c) (jamo c) (fast_mapped canonical_tree c [ c ])
+fast_decomposition true c =
+    fast_mapped compatible_tree c (cond (is_syllable c) (jamo c) (fast_mapped canonical_tree c [ c ]))
+
+unfoldable pub fast_firsts : ℕ → List (ℕ × ℕ)
+fast_firsts b = find (λ it. it.0) (λ it. it.0) (λ it. it.1) second_tree b []
+
+unfoldable pub fast_composite : ℕ → ℕ → Option ℕ
+fast_composite a b = elim (hangul_composite a b) [ some p ↦ some p | none ↦ composite_in (fast_firsts b) a ]
+
+unfoldable pub fast_second : ℕ → Bool
+fast_second b =
+    (leb 0x1161 b && ltb b 0x1176) || (ltb 0x11A7 b && ltb b 0x11C3)
+      || find (λ it. it.0) (λ it. it.0) (λ _. true) second_tree b false
+
+class_picked : (ranges : List (ℕ × ℕ × ℕ)) (c : ℕ) →
+    class_in ranges c ≡ pick (λ it. it.0) (λ it. it.1) (λ it. it.2) ranges c 0
+class_picked [] _ = refl
+class_picked (range ∷ rest) c = ap (cond (leb range.0 c && leb c range.1) range.2) (class_picked rest c)
+
+same_test : (a c : ℕ) → eqb a c ≡ leb a c && leb c a
+same_test a c = grind
+
+mapped_picked : (list : List (ℕ × List ℕ)) (c : ℕ) (otherwise : List ℕ) →
+    mapped list c otherwise ≡ pick (λ it. it.0) (λ it. it.0) (λ it. it.1) list c otherwise
+mapped_picked [] _ _ = refl
+mapped_picked (entry ∷ rest) c otherwise =
+    ap (λ it. cond it entry.1 (mapped rest c otherwise)) (same_test entry.0 c)
+    ∙ ap (cond (leb entry.0 c && leb c entry.0) entry.1) (mapped_picked rest c otherwise)
+
+pub fast_class_is : (c : ℕ) → fast_class c ≡ ccc c
+unfolding fast_class ccc
+fast_class_is c =
+    find_is (λ it. it.0) (λ it. it.1) (λ it. it.2) class_tree 0 0x110000 c 0 class_sorted
+    ∙ ap (λ it. pick (λ it. it.0) (λ it. it.1) (λ it. it.2) it c 0) class_entries ∙ sym (class_picked classes c)
+
+pub canonical_is : (c : ℕ) (otherwise : List ℕ) →
+    fast_mapped canonical_tree c otherwise ≡ mapped canonical c otherwise
+unfolding fast_mapped
+canonical_is c otherwise =
+    find_is (λ it. it.0) (λ it. it.0) (λ it. it.1) canonical_tree 0 0x110000 c otherwise canonical_sorted
+    ∙ ap (λ it. pick (λ it. it.0) (λ it. it.0) (λ it. it.1) it c otherwise) canonical_entries
+    ∙ sym (mapped_picked canonical c otherwise)
+
+pub compatible_is : (c : ℕ) (otherwise : List ℕ) →
+    fast_mapped compatible_tree c otherwise ≡ mapped compatible c otherwise
+unfolding fast_mapped
+compatible_is c otherwise =
+    find_is (λ it. it.0) (λ it. it.0) (λ it. it.1) compatible_tree 0 0x110000 c otherwise compatible_sorted
+    ∙ ap (λ it. pick (λ it. it.0) (λ it. it.0) (λ it. it.1) it c otherwise) compatible_entries
+    ∙ sym (mapped_picked compatible c otherwise)
+
+pub fast_decomposition_is : (k : Bool) (c : ℕ) → fast_decomposition k c ≡ decomposition k c
+unfolding fast_decomposition decomposition
+fast_decomposition_is false c = ap (cond (is_syllable c) (jamo c)) (canonical_is c [ c ])
+fast_decomposition_is true c =
+    ap (λ it. fast_mapped compatible_tree c (cond (is_syllable c) (jamo c) it)) (canonical_is c [ c ])
+    ∙ compatible_is c (cond (is_syllable c) (jamo c) (mapped canonical c [ c ]))
+
+composite_picked : (groups : List (ℕ × List (ℕ × ℕ))) (a b : ℕ) →
+    listed_composite groups a b ≡ composite_in (pick (λ it. it.0) (λ it. it.0) (λ it. it.1) groups b []) a
+composite_picked [] _ _ = refl
+composite_picked (group ∷ rest) a b = go (eqb group.0 b) (same_test group.0 b) (composite_picked rest a b)
+  where
+    go : (z : Bool) → z ≡ leb group.0 b && leb b group.0 →
+        listed_composite rest a b ≡ composite_in (pick (λ it. it.0) (λ it. it.0) (λ it. it.1) rest b []) a →
+        cond z (composite_in group.1 a) (listed_composite rest a b)
+          ≡ composite_in
+              (cond (leb group.0 b && leb b group.0) group.1 (pick (λ it. it.0) (λ it. it.0) (λ it. it.1) rest b [])) a
+    go true is _ = rw (sym is) refl
+    go false is later = rw (sym is) later
+
+pub fast_firsts_is : (b : ℕ) → fast_firsts b ≡ pick (λ it. it.0) (λ it. it.0) (λ it. it.1) compositions b []
+unfolding fast_firsts
+fast_firsts_is b =
+    find_is (λ it. it.0) (λ it. it.0) (λ it. it.1) second_tree 0 0x110000 b [] second_sorted
+    ∙ ap (λ it. pick (λ it. it.0) (λ it. it.0) (λ it. it.1) it b []) second_entries
+
+pub fast_composite_is : (a b : ℕ) → fast_composite a b ≡ composite a b
+unfolding fast_composite composite
+fast_composite_is a b =
+    ap (λ it. elim (hangul_composite a b) [ some p ↦ some p | none ↦ it ])
+      (ap (λ it. composite_in it a) (fast_firsts_is b) ∙ sym (composite_picked compositions a b))
+
+second_sorted_too : is_sorted (λ it. it.0) (λ it. it.0) (λ _. true) 0 0x110000 second_tree ≡ true
+unfolding second_tree compositions
+second_sorted_too = refl
+
+second_picked : (groups : List (ℕ × List (ℕ × ℕ))) (b : ℕ) →
+    has_second groups b ≡ pick (λ it. it.0) (λ it. it.0) (λ _. true) groups b false
+second_picked [] _ = refl
+second_picked (group ∷ rest) b =
+    go (eqb group.0 b) (same_test group.0 b) ∙ ap (cond (leb group.0 b && leb b group.0) true) (second_picked rest b)
+  where
+    go : (z : Bool) → z ≡ leb group.0 b && leb b group.0 →
+        z || has_second rest b ≡ cond (leb group.0 b && leb b group.0) true (has_second rest b)
+    go true is = rw (sym is) refl
+    go false is = rw (sym is) refl
+
+pub fast_second_is : (b : ℕ) → fast_second b ≡ is_second b
+unfolding fast_second is_second
+fast_second_is b =
+    ap (λ it. (leb 0x1161 b && ltb b 0x1176) || (ltb 0x11A7 b && ltb b 0x11C3) || it)
+      (find_is (λ it. it.0) (λ it. it.0) (λ _. true) second_tree 0 0x110000 b false second_sorted_too
+      ∙ ap (λ it. pick (λ it. it.0) (λ it. it.0) (λ _. true) it b false) second_entries
+      ∙ sym (second_picked compositions b))

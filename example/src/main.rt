@@ -1,0 +1,79 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Puts a few texts in the four forms, and tells which texts are canonically equivalent.
+
+#![targets("x86_64-linux")]
+
+use unicode_normalization::char::{canonical_combining_class, compose};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc, is_nfc_quick};
+
+ghost { from Rattle.core.specs.Text.Characters use characters_of };
+ghost { from Rattle.unicode_normalization.specs.Laws use CanonicallyEquivalent };
+
+/// Whether two texts are canonically equivalent, which is when they have the same NFC. That never panics.
+#[total]
+pub fn equivalent(a: &str, b: &str) -> bool
+    ensures { (result ≡ true) ↔ CanonicallyEquivalent (characters_of a.now) (characters_of b.now) }
+{
+    a.nfc().eq(b.nfc())
+}
+
+const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+fn digit(line: &mut String, d: u32) {
+    line.push(DIGITS[(d % 16) as usize] as char);
+}
+
+/// The characters in hexadecimal, as U+00C5 U+030A.
+#[unconfined]
+fn codes<I: Iterator<Item = char> + Drop>(chars: I) -> String {
+    let mut line = String::new();
+    for c in chars {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str("U+");
+        let code = c as u32;
+        if code >= 0x100000 {
+            digit(&mut line, code >> 20);
+        }
+        if code >= 0x10000 {
+            digit(&mut line, code >> 16);
+        }
+        digit(&mut line, code >> 12);
+        digit(&mut line, code >> 8);
+        digit(&mut line, code >> 4);
+        digit(&mut line, code);
+    }
+    line
+}
+
+/// The calls that the README and the skill show, with what they give.
+#[unconfined]
+fn as_shown() {
+    let composed: String = "A\u{30A}".nfc().collect();
+    let decomposed: String = "\u{C5}".nfd().collect();
+    assert!(composed == "\u{C5}" && decomposed == "A\u{30A}");
+    assert!(is_nfc("\u{C5}") && !is_nfc("A\u{30A}"));
+    assert!(is_nfc_quick("A\u{30A}".chars()) == IsNormalized::Maybe);
+    assert!(canonical_combining_class('\u{301}') == 230);
+    assert!(compose('A', '\u{30A}') == Some('\u{C5}'));
+}
+
+#[unconfined]
+fn main() {
+    as_shown();
+    // A with a ring above, written in three ways, and other texts that the four forms change.
+    for text in ["\u{C5}", "A\u{30A}", "\u{212B}", "\u{FB01}", "\u{D55C}", "q\u{307}\u{323}", "x\u{2075}"] {
+        println!("{}", codes(text.chars()));
+        println!("  NFD  {}", codes(text.nfd()));
+        println!("  NFC  {}", codes(text.nfc()));
+        println!("  NFKD {}", codes(text.nfkd()));
+        println!("  NFKC {}", codes(text.nfkc()));
+        println!("  in NFC: {}, by the quick check: {:?}", is_nfc(text), is_nfc_quick(text.chars()));
+    }
+    for (a, b) in [("\u{C5}", "A\u{30A}"), ("\u{212B}", "\u{C5}"), ("q\u{307}\u{323}", "q\u{323}\u{307}"), ("\u{FB01}", "fi")] {
+        println!("{} and {}: canonically equivalent {}", codes(a.chars()), codes(b.chars()), equivalent(a, b));
+    }
+}

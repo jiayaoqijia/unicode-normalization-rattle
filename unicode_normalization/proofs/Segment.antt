@@ -1,0 +1,389 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Decomposing, ordering and composing a segment. `specs/Laws/Loops.antt` says what the loops keep.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Segment ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.crate.needs use
+    segment-compose_all-invariant_of-deref_mut-goal, segment-compose_all-loop-i-preserved-2-goal,
+    segment-compose_all-loop-i-preserved-goal, segment-compose_all-returns-goal,
+    segment-decompose_into-returns-then-is_syllable-goal, segment-order-loop-i-init-goal,
+    segment-order-loop-i-preserved-goal, segment-order-loop-i-smaller-goal, segment-order-returns-goal, segment-order-sort-requires-clause-marks-goal,
+    segment-order-sort-then-not-is_sorted-requires-clause-marks-goal, segment-sort-in_bounds-value-3-goal,
+    segment-sort-loop-i-2-init-goal, segment-sort-loop-i-2-preserved-goal, segment-sort-loop-i-init-goal,
+    segment-sort-loop-i-preserved-goal, segment-sort-loop-sorted-init-goal, segment-sort-loop-sorted-preserved-goal,
+    segment-sort-returns-goal
+from Rattle.unicode_normalization.specs use ccc, composite, decomposition, is_syllable, jamo, order
+from Rattle.unicode_normalization.specs.Iterating use optional
+from Rattle.unicode_normalization.specs.Laws.Keeping use AtLeast
+from Rattle.unicode_normalization.specs.Laws.Lengths use order-length
+from Rattle.unicode_normalization.specs.Laws.Loops use
+    Composing, Copied, Passes, Pick, Picks, Runs, composing-end, composing-found, composing-keep, copied-begin,
+    copied-end, copied-length, copied-next, leaves_it, lowers, passes-begin, passes-end, passes-next, passes-room,
+    picks-begin, picks-next, runs-begin, runs-cut, runs-end, runs-front, runs-length, runs-mark, runs-rest, runs-run,
+    runs-sorted, takes
+from Rattle.unicode_normalization.specs.Laws.Tables use facts, syllable-parts
+from Rattle.unicode_normalization.specs.Laws.Walk use at_drop, at_take
+from native.List use drop, get_elem?, length, lengths, set, take
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Decomposing
+
+pub segment-decompose_into-returns-then-is_syllable {𝓁} : segment-decompose_into-returns-then-is_syllable-goal {𝓁}
+segment-decompose_into-returns-then-is_syllable known =
+    let c = known.args.c in
+    let is : is_syllable c ≡ true =
+      ap (λ it. is_syllable it.c) (sym known.row-row.ensures.value) ∙ sym known.is_syllable.ensures.value
+      ∙ known.if-is_syllable.is in
+    let parts : decomposition known.args.table c ≡ known.jamo-l.result.0 ∷ known.jamo-l.result.1
+            ∷ optional known.jamo-l.result.2
+      = syllable-parts known.args.table c is ∙ known.jamo-l.ensures.parts in
+    let two : known.borrow-push-then-is_syllable-2.new
+          ≡ known.args.units.old ++ (known.jamo-l.result.0 ∷ known.jamo-l.result.1 ∷ [])
+      = known.push-then-is_syllable-2.ensures.value
+        ∙ ap (λ it. it ++ [ known.jamo-l.result.1 ]) known.push-then-is_syllable.ensures.value
+        ∙ append_assoc known.args.units.old [ known.jamo-l.result.0 ] [ known.jamo-l.result.1 ] in
+    elim known.after-match-t.branch [
+      inl way ↦
+        way.push-in-Some.ensures.value ∙ ap (λ it. it ++ [ way.in-Some.field-0 ]) two
+        ∙ append_assoc known.args.units.old (known.jamo-l.result.0 ∷ known.jamo-l.result.1 ∷ [])
+          [ way.in-Some.field-0 ]
+        ∙ ap (λ it. known.args.units.old ++ (known.jamo-l.result.0 ∷ known.jamo-l.result.1 ∷ optional it))
+          (sym way.in-Some.is)
+        ∙ ap (λ it. known.args.units.old ++ it) (sym parts)
+    | inr way ↦
+        way.end-units ∙ two
+        ∙ ap (λ it. known.args.units.old ++ (known.jamo-l.result.0 ∷ known.jamo-l.result.1 ∷ optional it))
+          (sym way.in-None.is)
+        ∙ ap (λ it. known.args.units.old ++ it) (sym parts)
+    ]
+
+-- ---- Finding the runs
+
+pub segment-order-loop-i-init {𝓁} : segment-order-loop-i-init-goal {𝓁}
+segment-order-loop-i-init known = runs-begin known.args.units.old
+
+pub segment-order-sort-requires-clause-marks {𝓁} : segment-order-sort-requires-clause-marks-goal {𝓁}
+segment-order-sort-requires-clause-marks known =
+    let it = known.loop-i.invariant in subst (AtLeast 1) (sym (runs-run it)) it.marks
+
+pub segment-order-sort-then-not-is_sorted-requires-clause-marks {𝓁} :
+    segment-order-sort-then-not-is_sorted-requires-clause-marks-goal {𝓁}
+segment-order-sort-then-not-is_sorted-requires-clause-marks known =
+    let it = known.loop-i.invariant in subst (AtLeast 1) (sym (runs-run it)) it.marks
+
+-- What the sort gives, in the parts of the invariant.
+sorted_parts : {original now : List ℕ} {start i last : ℕ} {is_sorted : Bool} (after : List ℕ)
+    (it : Runs original now start i last is_sorted) →
+    after ≡ take start now ++ (order (take (i - start) (drop start now)) ++ drop i now) →
+    after ≡ it.front ++ (order it.run ++ it.rest)
+sorted_parts {now} {start} {i} after it is =
+    is ∙ ap (λ front. front ++ (order (take (i - start) (drop start now)) ++ drop i now)) (runs-front it)
+    ∙ ap (λ run. it.front ++ (order run ++ drop i now)) (runs-run it)
+    ∙ ap (λ rest. it.front ++ (order it.run ++ rest)) (runs-rest it)
+
+pub segment-order-loop-i-preserved {𝓁} : segment-order-loop-i-preserved-goal {𝓁}
+segment-order-loop-i-preserved known =
+    let it = known.loop-i.invariant in
+    let c = known.fields_of-value.c in
+    let found : get_elem? known.loop-i.units known.loop-i.i ≡ some c =
+      cc only (known.deref-class.ensures.value, known.element-value.is, known.fields_of-value.is) in
+    let class_is = known.invariant_of-value.right in
+    elim known.if-class-eq0.branch [
+      inl way ↦
+        let is_starter : ccc c ≡ 0 = sym class_is ∙ way.if-class-eq0.is in
+        let after_is : known.if-class-eq0.units ≡ it.front ++ (order it.run ++ it.rest) =
+          way.units-is
+          ∙ elim way.if-not-is_sorted.branch [
+              inl sorts ↦ sorts.units-is ∙ sorted_parts sorts.borrow-sort.new it sorts.sort.ensures.value
+            | inr stays ↦ stays.units-is ∙ runs-sorted it stays.if-not-is_sorted.is
+            ] in
+        moved known.if-class-eq0.units (way.start-is ∙ way.start.is) known.i.is way.if-class-eq0.is way.is_sorted-is
+          (runs-cut it c known.if-class-eq0.units found is_starter after_is)
+    | inr way ↦
+        let some_c : 0 < ccc c = omega only (class_is, way.if-class-eq0.is) in
+        subst
+          (λ units.
+            Runs known.args.units.old units known.if-class-eq0.start known.i.result known.fields_of-value.class
+              known.if-class-eq0.is_sorted)
+          (sym way.units-is)
+          (moved known.loop-i.units way.start-is known.i.is class_is refl
+            (runs-mark it c known.if-class-eq0.is_sorted found some_c λ still.
+              elim way.if-class-last.branch [
+                inl less ↦ absurd (cc only (still, way.is_sorted-is, less.is_sorted-is))
+              | inr more ↦
+                  (sym more.is_sorted-is ∙ sym way.is_sorted-is ∙ still, omega only (more.if-class-last.is, class_is))
+              ]))
+    ]
+  where
+    moved : {original : List ℕ} (now : List ℕ) {start start' i i' last last' : ℕ} {is_sorted is_sorted' : Bool} →
+        start ≡ start' → i ≡ i' → last ≡ last' → is_sorted ≡ is_sorted' → Runs original now start' i' last' is_sorted' →
+        Runs original now start i last is_sorted
+    moved {original} now {start} {start'} {i} {i'} {last} {last'} {is_sorted} {is_sorted'} one two three four it =
+        subst (λ n. Runs original now n i last is_sorted) (sym one)
+          (subst (λ n. Runs original now start' n last is_sorted) (sym two)
+            (subst (λ n. Runs original now start' i' n is_sorted) (sym three)
+              (subst (λ n. Runs original now start' i' last' n) (sym four) it)))
+
+pub segment-order-loop-i-smaller {𝓁} : segment-order-loop-i-smaller-goal {𝓁}
+segment-order-loop-i-smaller known =
+    let it = known.loop-i.invariant in
+    let same : length known.if-class-eq0.units ≡ length known.loop-i.units =
+      elim known.if-class-eq0.branch [
+        inl way ↦
+          ap length way.units-is
+          ∙ elim way.if-not-is_sorted.branch [
+              inl sorts ↦
+                ap length sorts.units-is
+                ∙ runs-length it sorts.borrow-sort.new (sorted_parts sorts.borrow-sort.new it sorts.sort.ensures.value)
+            | inr stays ↦ ap length stays.units-is
+            ]
+      | inr way ↦ ap length way.units-is
+      ] in
+    omega only (same, known.i.is, known.loop-i-test.is, known.len.ensures.value)
+
+pub segment-order-returns {𝓁} : segment-order-returns-goal {𝓁}
+segment-order-returns known =
+    let it = known.loop-i.invariant in
+    let past : length known.loop-i.units ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    elim known.if-not-is_sorted-2.branch [
+      inl way ↦
+        runs-end it known.args.units.new past (sorted_parts known.args.units.new it way.sort-then-not-is_sorted.ensures.value)
+    | inr way ↦
+        runs-end it known.args.units.new past (way.end-units ∙ runs-sorted it way.if-not-is_sorted-2.is)
+    ]
+
+-- ---- Sorting a run
+
+run_size : (units : List ℕ) (start end : ℕ) → start ≤ end → end ≤ length units →
+    length (take (end - start) (drop start units)) ≡ end - start
+run_size units start end one two = grind only (lengths, one, two)
+
+pub segment-sort-loop-sorted-init {𝓁} : segment-sort-loop-sorted-init-goal {𝓁}
+segment-sort-loop-sorted-init known =
+    let run = take (known.args.end - known.args.start) (drop known.args.start known.args.units.old) in
+    subst (λ sorted. Passes run sorted 1) (sym known.with_capacity-sorted.ensures.value)
+      (passes-begin run known.requires.marks)
+
+pub segment-sort-loop-i-init {𝓁} : segment-sort-loop-i-init-goal {𝓁}
+segment-sort-loop-i-init known =
+    let run = take (known.args.end - known.args.start) (drop known.args.start known.args.units.old) in
+    let size : length run ≡ known.args.end - known.args.start =
+      run_size known.args.units.old known.args.start known.args.end known.requires.bounds.0 known.requires.bounds.1 in
+    let nothing : 0 ≡ known.args.start - known.args.start = omega in
+    (omega, known.requires.bounds.0,
+    subst (Picks run known.loop-sorted.sorted known.loop-sorted.sorted known.loop-sorted.class 255) nothing
+      (picks-begin run known.loop-sorted.sorted known.loop-sorted.class
+        (passes-room known.loop-sorted.invariant
+          (omega only (size, known.loop-sorted-test.is, known.len.ensures.value)))))
+
+pub segment-sort-loop-i-preserved {𝓁} : segment-sort-loop-i-preserved-goal {𝓁}
+segment-sort-loop-i-preserved known =
+    let run = take (known.args.end - known.args.start) (drop known.args.start known.args.units.old) in
+    let (low, high, it) = known.loop-i.invariant in
+    let c = known.fields_of-unit.c in
+    let class_is = known.invariant_of-unit.right in
+    let found : get_elem? known.args.units.old known.loop-i.i ≡ some c =
+      cc only (known.deref-unit.ensures.value, known.element-value.is, known.fields_of-unit.is) in
+    let seen = known.loop-i.i - known.args.start in
+    let same : known.args.start + seen ≡ known.loop-i.i = omega only low in
+    let in_run : get_elem? run seen ≡ some c =
+      at_take (known.args.end - known.args.start) (drop known.args.start known.args.units.old) seen
+        (omega only (low, known.loop-i-test.is))
+      ∙ at_drop known.args.start known.args.units.old seen ∙ ap (get_elem? known.args.units.old) same ∙ found in
+    let way : Pick known.loop-i.sorted known.if-class-class.sorted known.loop-sorted.class known.loop-i.next
+          known.if-class-class.next c
+      = elim known.if-class-class.branch [
+          inl way ↦
+            takes (sym class_is ∙ way.if-class-class.is)
+              (way.sorted-is ∙ way.push.ensures.value
+              ∙ ap (λ value. known.loop-i.sorted ++ [ value ]) known.fields_of-unit.is)
+              way.next-is
+        | inr way ↦
+            let differs : ccc c ≢ known.loop-sorted.class = λ is. way.if-class-class.is (class_is ∙ is) in
+            elim way.after-if-class-class.branch [
+              inl lower ↦
+                lowers (omega only (class_is, lower.if-class-class-else-class-class.is))
+                  (omega only (class_is, lower.if-class-next.is)) way.sorted-is
+                  (way.next-is ∙ lower.next-is ∙ class_is)
+            | inr other ↦
+                leaves_it
+                  (elim other.not-then-class-class.branch [
+                    inl below ↦ inl (omega only (class_is, below.if-class-class-else-class-class.is))
+                  | inr beyond ↦ inr (omega only (class_is, beyond.if-class-next.is))
+                  ])
+                  differs way.sorted-is (way.next-is ∙ other.next-is)
+            ]
+        ] in
+    let next : seen + 1 ≡ known.i.result - known.args.start = omega only (low, known.i.is) in
+    (omega only (low, known.i.is), omega only (known.loop-i-test.is, known.i.is),
+    subst (Picks run known.loop-sorted.sorted known.if-class-class.sorted known.loop-sorted.class
+        known.if-class-class.next)
+      next (picks-next c it in_run way))
+
+pub segment-sort-loop-sorted-preserved {𝓁} : segment-sort-loop-sorted-preserved-goal {𝓁}
+segment-sort-loop-sorted-preserved known =
+    let size =
+      run_size known.args.units.old known.args.start known.args.end known.requires.bounds.0 known.requires.bounds.1 in
+    passes-next known.loop-sorted.invariant known.loop-i.invariant.2
+      (omega only (size, known.loop-i-test.is, known.loop-i.invariant.0))
+
+pub segment-sort-loop-i-2-init {𝓁} : segment-sort-loop-i-2-init-goal {𝓁}
+segment-sort-loop-i-2-init known =
+    (omega,
+    copied-begin known.args.units.old known.loop-sorted.sorted known.args.start
+      (omega only (known.requires.bounds.0, known.requires.bounds.1)))
+
+-- After the passes, the list is as long as the run.
+all_sorted : (units sorted : List ℕ) (start end class : ℕ) → start ≤ end → end ≤ length units →
+    Passes (take (end - start) (drop start units)) sorted class → end - start ≤ length sorted →
+    (sorted ≡ order (take (end - start) (drop start units))) × (length sorted ≡ end - start)
+all_sorted units sorted start end class one two it long =
+    let size = run_size units start end one two in
+    let is = passes-end it (omega only (size, long)) in
+    (is, ap length is ∙ order-length (take (end - start) (drop start units)) ∙ size)
+
+pub segment-sort-in_bounds-value-3 {𝓁} : segment-sort-in_bounds-value-3-goal {𝓁}
+segment-sort-in_bounds-value-3 known =
+    let size =
+      (all_sorted known.args.units.old known.loop-sorted.sorted known.args.start known.args.end known.loop-sorted.class
+        known.requires.bounds.0 known.requires.bounds.1 known.loop-sorted.invariant
+        (omega only (known.loop-sorted-test.is, known.len.ensures.value))).1 in
+    let inside : known.args.start + known.loop-i-2.i < length known.args.units.old =
+      omega only
+        (size, known.loop-i-2-test.is, known.len-2.ensures.value, known.requires.bounds.0, known.requires.bounds.1) in
+    omega only
+      (copied-length known.loop-i-2.invariant.1 (omega only inside), inside, ap length known.deref_mut.ensures.before)
+
+pub segment-sort-loop-i-2-preserved {𝓁} : segment-sort-loop-i-2-preserved-goal {𝓁}
+segment-sort-loop-i-2-preserved known =
+    let size =
+      (all_sorted known.args.units.old known.loop-sorted.sorted known.args.start known.args.end known.loop-sorted.class
+        known.requires.bounds.0 known.requires.bounds.1 known.loop-sorted.invariant
+        (omega only (known.loop-sorted-test.is, known.len.ensures.value))).1 in
+    let inside : known.args.start + known.loop-i-2.i < length known.args.units.old =
+      omega only
+        (size, known.loop-i-2-test.is, known.len-2.ensures.value, known.requires.bounds.0, known.requires.bounds.1) in
+    let found : get_elem? known.loop-sorted.sorted known.loop-i-2.i ≡ some known.element-value.value =
+      cc only (known.deref-deref_mut.ensures.value, known.element-value.is) in
+    let written : known.borrow-deref_mut.new
+          ≡ set known.loop-i-2.units (known.args.start + known.loop-i-2.i) known.element-value.value
+      = cc only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+    (omega only (known.i.is, known.loop-i-2-test.is, known.len-2.ensures.value),
+    subst (Copied known.args.units.old known.loop-sorted.sorted known.borrow-deref_mut.new known.args.start)
+      (sym known.i.is) (copied-next known.element-value.value known.loop-i-2.invariant.1 found inside written))
+
+pub segment-sort-returns {𝓁} : segment-sort-returns-goal {𝓁}
+segment-sort-returns known =
+    let (sorted_is, size) =
+      all_sorted known.args.units.old known.loop-sorted.sorted known.args.start known.args.end known.loop-sorted.class
+        known.requires.bounds.0 known.requires.bounds.1 known.loop-sorted.invariant
+        (omega only (known.loop-sorted-test.is, known.len.ensures.value)) in
+    let past : length known.loop-sorted.sorted ≤ known.loop-i-2.i =
+      omega only (known.loop-i-2-test.is, known.len-2.ensures.value) in
+    let ends : known.args.start + known.loop-i-2.i ≡ known.args.end =
+      omega only (past, known.loop-i-2.invariant.0, size, known.requires.bounds.0) in
+    known.end-units ∙ copied-end known.loop-i-2.invariant.1 past
+    ∙ ap (λ i. take known.args.start known.args.units.old ++ (known.loop-sorted.sorted ++ drop i known.args.units.old))
+      ends
+    ∙ ap (λ list. take known.args.start known.args.units.old ++ (list ++ drop known.args.end known.args.units.old))
+      sorted_is
+
+-- ---- Composing
+
+pub segment-compose_all-invariant_of-deref_mut {𝓁} : segment-compose_all-invariant_of-deref_mut-goal {𝓁}
+segment-compose_all-invariant_of-deref_mut known =
+    record {
+      right =
+        sym ((facts false).starters known.fields_of-value.c known.fields_of-unit.c known.in-Some.field-0
+          (sym known.compose.ensures.value ∙ known.in-Some.is));
+    }
+
+pub segment-compose_all-loop-i-preserved {𝓁} : segment-compose_all-loop-i-preserved-goal {𝓁}
+segment-compose_all-loop-i-preserved known =
+    let c = known.fields_of-unit.c in
+    let l = known.fields_of-value.c in
+    let found : get_elem? known.loop-i.units known.loop-i.i ≡ some c =
+      cc only (known.deref-unit.ensures.value, known.element-value.is, known.fields_of-unit.is) in
+    let at_starter : get_elem? known.loop-i.units known.loop-i.starter ≡ some l =
+      cc only (known.deref.ensures.value, known.element-value-2.is, known.fields_of-value.is) in
+    let free : (known.loop-i.starter + 1 ≡ known.loop-i.kept) ⊎ (known.loop-i.last < ccc c) =
+      elim known.after-if-starter-kept-then-starter-kept.branch [
+        inl way ↦ inl way.if-starter-kept-then-starter-kept.is
+      | inr way ↦ inr (omega only (known.invariant_of-unit.right, way.if-last-class.is))
+      ] in
+    let written : known.borrow-deref_mut.new
+          ≡ set known.loop-i.units known.loop-i.starter known.in-Some.field-0
+      = cc only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+    subst (Composing known.args.units.old known.borrow-deref_mut.new known.loop-i.starter known.loop-i.last
+        known.loop-i.kept)
+      (sym known.i.is)
+      (composing-found known.loop-i.invariant l c known.in-Some.field-0 known.borrow-deref_mut.new found
+        known.if-starter-kept.is (omega only (known.loop-i-test.is, known.len.ensures.value)) free at_starter
+        (sym known.compose.ensures.value ∙ known.in-Some.is) written)
+
+pub segment-compose_all-loop-i-preserved-2 {𝓁} : segment-compose_all-loop-i-preserved-2-goal {𝓁}
+segment-compose_all-loop-i-preserved-2 known =
+    let c = known.fields_of-unit.c in
+    let class_is = known.invariant_of-unit.right in
+    let found : get_elem? known.loop-i.units known.loop-i.i ≡ some c =
+      cc only (known.deref-unit.ensures.value, known.element-value.is, known.fields_of-unit.is) in
+    let stuck : (known.loop-i.kept ≤ known.loop-i.starter)
+          ⊎ (((known.loop-i.starter + 1 ≢ known.loop-i.kept) × (ccc c ≤ known.loop-i.last))
+            ⊎ ((l : ℕ) × (get_elem? known.loop-i.units known.loop-i.starter ≡ some l) × (composite l c ≡ none)))
+      = elim known.after-if-starter-kept.branch [
+          inl way ↦
+            let at : get_elem? known.loop-i.units known.loop-i.starter ≡ some way.fields_of-value.c =
+              cc only (way.deref.ensures.value, way.element-value-2.is, way.fields_of-value.is) in
+            inr (inr (way.fields_of-value.c, at, sym way.compose.ensures.value ∙ way.in-None.is))
+        | inr way ↦
+            elim way.not-then-starter-kept.branch [
+              inl none_yet ↦ inl none_yet.if-starter-kept.is
+            | inr blocks ↦
+                inr (inl (blocks.if-starter-kept-then-starter-kept.is,
+                omega only (class_is, blocks.if-last-class.is)))
+            ]
+        ] in
+    let written : known.borrow-deref_mut-2.new ≡ set known.loop-i.units known.loop-i.kept c =
+      cc only
+        (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value, known.fields_of-unit.is) in
+    let it =
+      composing-keep known.loop-i.invariant c known.if-class-eq0.starter known.borrow-deref_mut-2.new found
+        (omega only (known.loop-i-test.is, known.len.ensures.value)) stuck (
+        λ zero_c.
+          elim known.if-class-eq0.branch [
+            inl way ↦ way.starter-is
+          | inr way ↦ absurd (way.if-class-eq0.is (class_is ∙ zero_c))
+          ])
+        (λ some_c.
+          elim known.if-class-eq0.branch [
+            inl way ↦ absurd (omega only (some_c, class_is, way.if-class-eq0.is))
+          | inr way ↦ way.starter-is
+          ])
+        written in
+    subst
+      (λ last.
+        Composing known.args.units.old known.borrow-deref_mut-2.new known.if-class-eq0.starter last known.kept.result
+          known.i.result)
+      (sym class_is)
+      (subst
+        (λ kept.
+          Composing known.args.units.old known.borrow-deref_mut-2.new known.if-class-eq0.starter (ccc c) kept
+            known.i.result)
+        (sym known.kept.is)
+        (subst
+          (Composing known.args.units.old known.borrow-deref_mut-2.new known.if-class-eq0.starter (ccc c)
+            (known.loop-i.kept + 1))
+          (sym known.i.is) it))
+
+pub segment-compose_all-returns {𝓁} : segment-compose_all-returns-goal {𝓁}
+segment-compose_all-returns known =
+    known.truncate.ensures.keeps
+    ∙ composing-end known.loop-i.invariant (omega only (known.loop-i-test.is, known.len.ensures.value))

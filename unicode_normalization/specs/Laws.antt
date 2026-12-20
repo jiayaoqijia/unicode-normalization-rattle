@@ -1,0 +1,136 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of the definition that a reader can check without trusting its details. The modules below prove them.
+
+pub mod Ordering
+pub mod Composing
+pub mod Recomposing
+pub mod Checking
+pub mod Splitting
+pub mod Keeping
+pub mod Quick
+pub mod Trees
+pub mod Lookup
+pub mod Hangul
+pub mod Tables
+pub mod Lengths
+pub mod Loops
+pub mod Steps
+pub mod Walk
+pub mod Checks
+pub mod Texts
+pub mod Runs
+pub mod Scalars
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Text.Characters use has_its_characters
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsUtf8, encode_all
+from Rattle.unicode_normalization.specs use compose, decompose, form, nfc, nfd, nfkc, nfkd, order, quick_check
+from Rattle.unicode_normalization.specs.Laws.Ordering use order-order
+from Rattle.unicode_normalization.specs.Laws.Quick use quick-no, quick-yes
+from Rattle.unicode_normalization.specs.Laws.Recomposing use again, decompose-atoms, decompose_is, order-atoms
+from Rattle.unicode_normalization.specs.Laws.Scalars use form-scalars
+from Rattle.unicode_normalization.specs.Laws.Tables use facts
+from Rattle.unicode_normalization.specs.Laws.Texts use ascii-form
+from Rattle.unicode_normalization.types use No, Yes
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use ◌↔◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- A form of a form
+
+decomposed-again : (k : Bool) (text : List ℕ) → order (decompose k (order (decompose k text))) ≡ order (decompose k text)
+decomposed-again k text =
+    ap order (decompose_is k (order (decompose k text)) (order-atoms k (decompose k text) (decompose-atoms k (facts k) text)))
+    ∙ order-order (decompose k text)
+
+composed-again : (k : Bool) (text : List ℕ) →
+    order (decompose k (compose (order (decompose k text)))) ≡ order (decompose k text)
+composed-again k text =
+    again k (facts k) (order (decompose k text)) (order-atoms k (decompose k text) (decompose-atoms k (facts k) text))
+    ∙ order-order (decompose k text)
+
+-- Normalizing twice gives the same as once.
+pub nfd-nfd : (text : List ℕ) → nfd (nfd text) ≡ nfd text
+unfolding nfd
+nfd-nfd text = decomposed-again false text
+
+pub nfkd-nfkd : (text : List ℕ) → nfkd (nfkd text) ≡ nfkd text
+unfolding nfkd
+nfkd-nfkd text = decomposed-again true text
+
+pub nfc-nfc : (text : List ℕ) → nfc (nfc text) ≡ nfc text
+unfolding nfc nfd
+nfc-nfc text = ap compose (composed-again false text)
+
+pub nfkc-nfkc : (text : List ℕ) → nfkc (nfkc text) ≡ nfkc text
+unfolding nfkc nfkd
+nfkc-nfkc text = ap compose (composed-again true text)
+
+-- Each form, composed or not, keeps what the other says.
+pub nfd-nfc : (text : List ℕ) → nfd (nfc text) ≡ nfd text
+unfolding nfc nfd
+nfd-nfc text = composed-again false text
+
+pub nfc-nfd : (text : List ℕ) → nfc (nfd text) ≡ nfc text
+unfolding nfc nfd
+nfc-nfd text = ap compose (decomposed-again false text)
+
+pub nfkd-nfkc : (text : List ℕ) → nfkd (nfkc text) ≡ nfkd text
+unfolding nfkc nfkd
+nfkd-nfkc text = composed-again true text
+
+pub nfkc-nfkd : (text : List ℕ) → nfkc (nfkd text) ≡ nfkc text
+unfolding nfkc nfkd
+nfkc-nfkd text = ap compose (decomposed-again true text)
+
+-- ---- Equivalence (D70 and D71 of the Unicode Standard: the full decompositions are the same)
+
+abbrev pub CanonicallyEquivalent : List ℕ → List ℕ → Type 0
+CanonicallyEquivalent a b = nfd a ≡ nfd b
+
+abbrev pub CompatiblyEquivalent : List ℕ → List ℕ → Type 0
+CompatiblyEquivalent a b = nfkd a ≡ nfkd b
+
+-- Texts that are canonically equivalent have the same NFC, and only they.
+pub equivalent-nfc : (a b : List ℕ) → CanonicallyEquivalent a b ↔ (nfc a ≡ nfc b)
+unfolding nfc
+equivalent-nfc a b = (λ same. ap compose same, λ same. sym (nfd-nfc a) ∙ ap nfd same ∙ nfd-nfc b)
+
+pub equivalent-nfkc : (a b : List ℕ) → CompatiblyEquivalent a b ↔ (nfkc a ≡ nfkc b)
+unfolding nfkc
+equivalent-nfkc a b = (λ same. ap compose same, λ same. sym (nfkd-nfkc a) ∙ ap nfkd same ∙ nfkd-nfkc b)
+
+-- ---- Valid UTF-8
+
+-- The form of a text of Unicode scalar values is one too, so its UTF-8 is valid.
+pub form-utf8 : (k composed : Bool) (text : List ℕ) → AreScalars text → IsUtf8 (encode_all (form k composed text))
+form-utf8 k composed text all = (form k composed text, form-scalars k composed text all, refl)
+
+-- The same for the characters of a text in UTF-8, such as a `&str`.
+pub str-form-utf8 : (k composed : Bool) (bytes : List ℕ) → IsUtf8 bytes →
+    IsUtf8 (encode_all (form k composed (characters_of bytes)))
+str-form-utf8 k composed bytes utf8 = form-utf8 k composed (characters_of bytes) (has_its_characters bytes utf8).0
+
+-- ---- The quick check
+
+pub quick-yes-form : (k composed : Bool) (text : List ℕ) → quick_check k composed text ≡ Yes → form k composed text ≡ text
+quick-yes-form k = quick-yes k (facts k)
+
+pub quick-no-form : (k composed : Bool) (text : List ℕ) → quick_check k composed text ≡ No → form k composed text ≢ text
+quick-no-form k = quick-no k (facts k)
+
+-- ---- Whole runs
+
+-- `Laws.Runs` proves that a whole run of an iterator of this crate gives the form of all that its source gave
+-- (`run-form`), and over a `&str`, the form of its characters (`chars-run`). What a run has given so far begins that
+-- form (`run-prefix`, `chars-prefix`).
+
+-- ---- ASCII
+
+pub ascii-stays : (k composed : Bool) (bytes : List ℕ) → IsAscii bytes → form k composed bytes ≡ bytes
+ascii-stays = ascii-form

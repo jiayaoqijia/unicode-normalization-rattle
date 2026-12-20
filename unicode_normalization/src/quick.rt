@@ -1,0 +1,173 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Whether a text is normalized.
+
+use crate::forms::Recompositions;
+use crate::table::{Table, canonical, compatible};
+
+ghost { from Rattle.core.specs.Text.Characters use characters_of };
+ghost { from Rattle.core.specs.Traits.Iterator.Ending use RunsOut };
+ghost { from Rattle.unicode_normalization.specs.Iterating use Checks };
+
+/// What a quick check can say.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum IsNormalized {
+    /// The text is normalized.
+    Yes,
+    /// The text is not normalized.
+    No,
+    /// The text may be normalized.
+    Maybe,
+}
+
+#[inline(always)]
+#[partial]
+#[never_panics]
+fn check<I: Iterator<Item = char> + Drop>(table: Table, composed: bool, mut chars: I) -> IsNormalized
+    ensures { Checks I-Iterator.next_gives table composed chars result }
+    total_if {
+        RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) chars
+        × ((x : _) → I-Drop.drop-total_if this-call x)
+    }
+{
+    let mut last = 0;
+    let mut result = IsNormalized::Yes;
+    while let Some(c) = chars.next() {
+        if (c as u32) < 0xA0 {
+            last = 0;
+            continue;
+        }
+        let row = table.row(c);
+        let class = row.class();
+        let is_changed = if composed { row.is_changed() } else { !row.is_whole() };
+        if class < last && class != 0 || is_changed {
+            return IsNormalized::No;
+        }
+        if composed && row.may_compose() {
+            result = IsNormalized::Maybe;
+        }
+        last = class;
+    }
+    result
+}
+
+/// The quick check for NFC, over the characters of an iterator. It reads no further than a `No`.
+#[inline]
+#[partial]
+#[never_panics]
+pub fn is_nfc_quick<I: Iterator<Item = char> + Drop>(s: I) -> IsNormalized
+    ensures { Checks I-Iterator.next_gives false true s result }
+    total_if {
+        RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) s
+        × ((x : _) → I-Drop.drop-total_if this-call x)
+    }
+{
+    check(canonical(), true, s)
+}
+
+/// The quick check for NFKC, over the characters of an iterator. It reads no further than a `No`.
+#[inline]
+#[partial]
+#[never_panics]
+pub fn is_nfkc_quick<I: Iterator<Item = char> + Drop>(s: I) -> IsNormalized
+    ensures { Checks I-Iterator.next_gives true true s result }
+    total_if {
+        RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) s
+        × ((x : _) → I-Drop.drop-total_if this-call x)
+    }
+{
+    check(compatible(), true, s)
+}
+
+/// The quick check for NFD, over the characters of an iterator. It reads no further than a `No`.
+#[inline]
+#[partial]
+#[never_panics]
+pub fn is_nfd_quick<I: Iterator<Item = char> + Drop>(s: I) -> IsNormalized
+    ensures { Checks I-Iterator.next_gives false false s result }
+    total_if {
+        RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) s
+        × ((x : _) → I-Drop.drop-total_if this-call x)
+    }
+{
+    check(canonical(), false, s)
+}
+
+/// The quick check for NFKD, over the characters of an iterator. It reads no further than a `No`.
+#[inline]
+#[partial]
+#[never_panics]
+pub fn is_nfkd_quick<I: Iterator<Item = char> + Drop>(s: I) -> IsNormalized
+    ensures { Checks I-Iterator.next_gives true false s result }
+    total_if {
+        RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) s
+        × ((x : _) → I-Drop.drop-total_if this-call x)
+    }
+{
+    check(compatible(), false, s)
+}
+
+/// The answer for a whole text.
+#[inline(always)]
+#[total]
+fn is_form(table: Table, composed: bool, s: &str) -> bool
+    ensures {
+        (result ≡ true) ↔ (specs.form table composed (characters_of s.now) ≡ characters_of s.now)
+    }
+{
+    if s.is_ascii() {
+        return true;
+    }
+    match check(table, composed, s.chars()) {
+        IsNormalized::Yes => true,
+        IsNormalized::No => false,
+        IsNormalized::Maybe => is_same(table, s),
+    }
+}
+
+/// Whether composing the text gives it back.
+#[total]
+fn is_same(table: Table, s: &str) -> bool
+    ensures {
+        (result ≡ true) ↔ (specs.form table true (characters_of s.now) ≡ characters_of s.now)
+    }
+{
+    s.chars().eq(Recompositions::new(table, s.chars()))
+}
+
+/// Whether a text is in NFC.
+#[inline]
+#[total]
+pub fn is_nfc(s: &str) -> bool
+    ensures { (result ≡ true) ↔ (specs.nfc (characters_of s.now) ≡ characters_of s.now) }
+{
+    is_form(canonical(), true, s)
+}
+
+/// Whether a text is in NFKC.
+#[inline]
+#[total]
+pub fn is_nfkc(s: &str) -> bool
+    ensures { (result ≡ true) ↔ (specs.nfkc (characters_of s.now) ≡ characters_of s.now) }
+{
+    is_form(compatible(), true, s)
+}
+
+/// Whether a text is in NFD.
+#[inline]
+#[total]
+pub fn is_nfd(s: &str) -> bool
+    ensures { (result ≡ true) ↔ (specs.nfd (characters_of s.now) ≡ characters_of s.now) }
+{
+    is_form(canonical(), false, s)
+}
+
+/// Whether a text is in NFKD.
+#[inline]
+#[total]
+pub fn is_nfkd(s: &str) -> bool
+    ensures { (result ≡ true) ↔ (specs.nfkd (characters_of s.now) ≡ characters_of s.now) }
+{
+    is_form(compatible(), false, s)
+}

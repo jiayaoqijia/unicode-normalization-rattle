@@ -1,0 +1,749 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loops over a segment keep: ordering a run of marks by passes over it, and composing in place.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use ccc, class_in, compose, compose_after, composite, is_blocked, is_reorderable, order, put
+from Rattle.unicode_normalization.specs.Laws.Composing use Step, composes, starts, stays, step, without
+from Rattle.unicode_normalization.specs.Laws.Keeping use AtLeast, at_least-fits, composes_free, put-at_least
+from Rattle.unicode_normalization.specs.Laws.Lengths use order-length
+from Rattle.unicode_normalization.specs.Data use classes
+from Rattle.unicode_normalization.specs.Laws.Ordering use
+    IsOrdered, means_reorderable, order-split, order_is, ordered_left, ordered_right, put_fits, starter_stays
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some, take_next
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, length-append, length-drop, length-set, lengths, set, take, take-append-drop
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Parts of a list
+
+pub split_at : (a b : List ℕ) (i x : ℕ) → length a ≡ i → get_elem? (a ++ b) i ≡ some x →
+    (rest : List ℕ) × (b ≡ x ∷ rest)
+split_at [] [] i x size found = absurd (cc only found)
+split_at [] (y ∷ b) zero x size found = (b, ap (λ it. it ∷ b) (some_inj.0 found))
+split_at [] (y ∷ b) (suc i) x size found = absurd (omega only size)
+split_at (_ ∷ a) b zero x size found = absurd (omega only size)
+split_at (_ ∷ a) b (suc i) x size found = split_at a b i x (omega only size) found
+
+pub set_there : (a : List ℕ) (x : ℕ) (b : List ℕ) (i v : ℕ) → length a ≡ i → set (a ++ x ∷ b) i v ≡ a ++ v ∷ b
+set_there [] x b zero v size = refl
+set_there [] x b (suc i) v size = absurd (omega only size)
+set_there (_ ∷ a) x b zero v size = absurd (omega only size)
+set_there (y ∷ a) x b (suc i) v size = ap (λ it. y ∷ it) (set_there a x b i v (omega only size))
+
+pub take_there : (a b : List ℕ) (i : ℕ) → length a ≡ i → take i (a ++ b) ≡ a
+take_there [] b zero size = refl
+take_there [] b (suc i) size = absurd (omega only size)
+take_there (_ ∷ a) b zero size = absurd (omega only size)
+take_there (y ∷ a) b (suc i) size = ap (λ it. y ∷ it) (take_there a b i (omega only size))
+
+pub drop_there : (a b : List ℕ) (i : ℕ) → length a ≡ i → drop i (a ++ b) ≡ b
+drop_there [] b zero size = refl
+drop_there [] b (suc i) size = absurd (omega only size)
+drop_there (_ ∷ a) b zero size = absurd (omega only size)
+drop_there (y ∷ a) b (suc i) size = drop_there a b i (omega only size)
+
+pub at_there : (a : List ℕ) (x : ℕ) (b : List ℕ) (i : ℕ) → length a ≡ i → get_elem? (a ++ x ∷ b) i ≡ some x
+at_there [] x b zero size = refl
+at_there [] x b (suc i) size = absurd (omega only size)
+at_there (_ ∷ a) x b zero size = absurd (omega only size)
+at_there (_ ∷ a) x b (suc i) size = at_there a x b i (omega only size)
+
+pub is_empty : (a b : List ℕ) → length (a ++ b) ≤ length a → b ≡ []
+is_empty _ [] _ = refl
+is_empty a (x ∷ b) short = absurd (omega only (short, length-append a (x ∷ b)))
+
+-- The class of the last character, or `otherwise` if there is none.
+abbrev pub last_class : (otherwise : ℕ) → List ℕ → ℕ
+last_class n [] = n
+last_class _ (c ∷ text) = last_class (ccc c) text
+
+pub last_class-append : (n : ℕ) (text : List ℕ) (c : ℕ) → last_class n (text ++ [ c ]) ≡ ccc c
+last_class-append _ [] _ = refl
+last_class-append _ (d ∷ text) c = last_class-append (ccc d) text c
+
+pub at_least-append : (n : ℕ) (a b : List ℕ) → AtLeast n a → AtLeast n b → AtLeast n (a ++ b)
+at_least-append _ [] _ _ second = second
+at_least-append n (c ∷ a) b (first, rest) second = (first, at_least-append n a b rest second)
+
+fits_after : (c d : ℕ) → ccc c ≤ ccc d → IsOrdered (c ∷ [ d ])
+fits_after c d less = (at_least-fits c [ d ] (less, tt), (tt, tt))
+
+pub ordered_last : (n : ℕ) (a : List ℕ) (d : ℕ) → IsOrdered a → last_class n a ≤ ccc d → IsOrdered (a ++ [ d ])
+ordered_last _ [] _ _ _ = (tt, tt)
+ordered_last _ (c ∷ []) d _ less = fits_after c d less
+ordered_last _ (c ∷ e ∷ a) d (fits, rest) less = (fits, ordered_last (ccc c) (e ∷ a) d rest less)
+
+order_starter : (c : ℕ) (text : List ℕ) → ccc c ≡ 0 → order (c ∷ text) ≡ c ∷ order text
+unfolding order
+order_starter c text is = starter_stays c (order text) is
+
+order-at_least : (n : ℕ) (text : List ℕ) → AtLeast n text → AtLeast n (order text)
+unfolding order
+order-at_least _ [] _ = tt
+order-at_least n (c ∷ text) (first, rest) = put-at_least n c (order text) first (order-at_least n text rest)
+
+-- ---- The loop that finds the runs of marks
+
+pub record Runs (original now : List ℕ) (start i last : ℕ) (is_sorted : Bool) : Type 0 where
+  pub front : List ℕ
+  pub run : List ℕ
+  pub rest : List ℕ
+  pub now_is : now ≡ front ++ (run ++ rest)
+  pub starts : length front ≡ start
+  pub reads : length front + length run ≡ i
+  pub result : order original ≡ front ++ order (run ++ rest)
+  pub marks : AtLeast 1 run
+  pub last_is : last_class 0 run ≡ last
+  pub sorted : is_sorted ≡ true → IsOrdered run
+
+pub runs-begin : (text : List ℕ) → Runs text text 0 0 0 true
+runs-begin text =
+    record {
+      front = []; run = []; rest = text;
+      now_is = refl; starts = refl; reads = refl; result = refl;
+      marks = tt; last_is = refl; sorted = λ _. tt;
+    }
+
+mod _ {original now : List ℕ} {start i last : ℕ} {is_sorted : Bool} (it : Runs original now start i last is_sorted) where
+  both : length (it.front ++ it.run) ≡ i
+  both = length-append it.front it.run ∙ it.reads
+
+  now_both : now ≡ (it.front ++ it.run) ++ it.rest
+  now_both = it.now_is ∙ sym (append_assoc it.front it.run it.rest)
+
+  pub runs-start : start ≤ i
+  runs-start = omega only (it.starts, it.reads)
+
+  pub runs-front : take start now ≡ it.front
+  runs-front = ap (take start) it.now_is ∙ take_there it.front (it.run ++ it.rest) start it.starts
+
+  pub runs-run : take (i - start) (drop start now) ≡ it.run
+  runs-run =
+      ap (λ it. take (i - start) (drop start it)) it.now_is
+      ∙ ap (take (i - start)) (drop_there it.front (it.run ++ it.rest) start it.starts)
+      ∙ take_there it.run it.rest (i - start) (omega only (it.starts, it.reads))
+
+  pub runs-rest : drop i now ≡ it.rest
+  runs-rest = ap (drop i) now_both ∙ drop_there (it.front ++ it.run) it.rest i both
+
+  pub runs-next : (c : ℕ) → get_elem? now i ≡ some c → (rest : List ℕ) × (it.rest ≡ c ∷ rest)
+  runs-next c found = split_at (it.front ++ it.run) it.rest i c both (ap (λ it. get_elem? it i) (sym now_both) ∙ found)
+
+  -- A starter ends the run, which has been put in order.
+  pub runs-cut : (c : ℕ) (after : List ℕ) → get_elem? now i ≡ some c → ccc c ≡ 0 →
+      after ≡ it.front ++ (order it.run ++ it.rest) → Runs original after (i + 1) (i + 1) 0 true
+  runs-cut c after found is_starter after_is =
+      let (more, rest_is) = runs-next c found in
+      let sizes : length ((it.front ++ order it.run) ++ [ c ]) ≡ i + 1 =
+        length-append (it.front ++ order it.run) [ c ]
+        ∙ omega only (length-append it.front (order it.run), order-length it.run, it.reads) in
+      let move : (text : List ℕ) →
+            it.front ++ (order it.run ++ (c ∷ text)) ≡ ((it.front ++ order it.run) ++ [ c ]) ++ text
+        = λ text.
+          sym (append_assoc (it.front ++ order it.run) [ c ] text ∙ append_assoc it.front (order it.run) (c ∷ text)) in
+      record {
+        front = (it.front ++ order it.run) ++ [ c ]; run = []; rest = more;
+        now_is = after_is ∙ ap (λ rest. it.front ++ (order it.run ++ rest)) rest_is ∙ move more;
+        starts = sizes;
+        reads = omega only sizes;
+        result =
+          it.result ∙ ap (λ rest. it.front ++ order (it.run ++ rest)) rest_is
+          ∙ ap (λ text. it.front ++ text) (order-split it.run c more is_starter)
+          ∙ ap (λ text. it.front ++ (order it.run ++ text)) (order_starter c more is_starter) ∙ move (order more);
+        marks = tt; last_is = refl; sorted = λ _. tt;
+      }
+
+  pub runs-mark : (c : ℕ) (still : Bool) → get_elem? now i ≡ some c → 0 < ccc c →
+      (still ≡ true → (is_sorted ≡ true) × (last ≤ ccc c)) → Runs original now start (i + 1) (ccc c) still
+  runs-mark c still found some_c means =
+      let (more, rest_is) = runs-next c found in
+      let same : it.run ++ it.rest ≡ (it.run ++ [ c ]) ++ more =
+        ap (λ rest. it.run ++ rest) rest_is ∙ sym (append_assoc it.run [ c ] more) in
+      record {
+        front = it.front; run = it.run ++ [ c ]; rest = more;
+        now_is = it.now_is ∙ ap (λ text. it.front ++ text) same;
+        starts = it.starts;
+        reads = omega only (it.reads, length-append it.run [ c ]);
+        result = it.result ∙ ap (λ text. it.front ++ order text) same;
+        marks = at_least-append 1 it.run [ c ] it.marks (some_c, tt);
+        last_is = last_class-append 0 it.run c;
+        sorted =
+          λ is.
+            ordered_last 0 it.run c (it.sorted (means is).0) (omega only (it.last_is, (means is).1));
+      }
+
+  -- A run that is known to be sorted is its own order.
+  pub runs-sorted : is_sorted ≡ true → now ≡ it.front ++ (order it.run ++ it.rest)
+  runs-sorted is = it.now_is ∙ ap (λ run. it.front ++ (run ++ it.rest)) (sym (order_is it.run (it.sorted is)))
+
+  pub runs-length : (after : List ℕ) → after ≡ it.front ++ (order it.run ++ it.rest) → length after ≡ length now
+  runs-length after after_is =
+      ap length after_is
+      ∙ omega only
+        (length-append it.front (order it.run ++ it.rest), length-append (order it.run) it.rest, order-length it.run,
+        length-append it.front (it.run ++ it.rest), length-append it.run it.rest, ap length it.now_is)
+
+  pub runs-end : (after : List ℕ) → length now ≤ i → after ≡ it.front ++ (order it.run ++ it.rest) →
+      after ≡ order original
+  runs-end after past after_is =
+      let nothing : it.rest ≡ [] =
+        is_empty (it.front ++ it.run) it.rest (omega only (past, ap length now_both, both)) in
+      after_is ∙ ap (λ rest. it.front ++ (order it.run ++ rest)) nothing
+      ∙ ap (λ text. it.front ++ text) (append-nil (order it.run) ∙ ap order (sym (append-nil it.run)))
+      ∙ ap (λ rest. it.front ++ order (it.run ++ rest)) (sym nothing) ∙ sym it.result
+
+-- ---- Sorting a run by passes over it
+
+abbrev pub at_class : ℕ → List ℕ → List ℕ
+at_class _ [] = []
+at_class k (c ∷ text) = cond (eqb (ccc c) k) (c ∷ at_class k text) (at_class k text)
+
+abbrev pub above : ℕ → List ℕ → List ℕ
+above _ [] = []
+above k (c ∷ text) = cond (leb k (ccc c)) (c ∷ above k text) (above k text)
+
+at_class-append : (k : ℕ) (a b : List ℕ) → at_class k (a ++ b) ≡ at_class k a ++ at_class k b
+at_class-append _ [] _ = refl
+at_class-append k (c ∷ a) b = go (eqb (ccc c) k) (at_class-append k a b)
+  where
+    go : (z : Bool) → at_class k (a ++ b) ≡ at_class k a ++ at_class k b →
+        cond z (c ∷ at_class k (a ++ b)) (at_class k (a ++ b)) ≡ cond z (c ∷ at_class k a) (at_class k a) ++ at_class k b
+    go true later = ap (λ it. c ∷ it) later
+    go false later = later
+
+at_class-at_least : (k : ℕ) (text : List ℕ) → AtLeast k (at_class k text)
+at_class-at_least _ [] = tt
+at_class-at_least k (c ∷ text) = go (eqb (ccc c) k) refl (at_class-at_least k text)
+  where
+    go : (z : Bool) → eqb (ccc c) k ≡ z → AtLeast k (at_class k text) →
+        AtLeast k (cond z (c ∷ at_class k text) (at_class k text))
+    go true is later = (grind only is, later)
+    go false _ later = later
+
+above-at_least : (k : ℕ) (text : List ℕ) → AtLeast k (above k text)
+above-at_least _ [] = tt
+above-at_least k (c ∷ text) = go (leb k (ccc c)) refl (above-at_least k text)
+  where
+    go : (z : Bool) → leb k (ccc c) ≡ z → AtLeast k (above k text) → AtLeast k (cond z (c ∷ above k text) (above k text))
+    go true is later = (grind only is, later)
+    go false _ later = later
+
+-- A mark goes past all marks of a lower class.
+passes : (k c : ℕ) (text rest : List ℕ) → 0 < k → k < ccc c →
+    put c (at_class k text ++ rest) ≡ at_class k text ++ put c rest
+unfolding put
+passes _ _ [] _ _ _ = refl
+passes k c (d ∷ text) rest positive less = go (eqb (ccc d) k) refl (passes k c text rest positive less)
+  where
+    go : (z : Bool) → eqb (ccc d) k ≡ z → put c (at_class k text ++ rest) ≡ at_class k text ++ put c rest →
+        put c (cond z (d ∷ at_class k text) (at_class k text) ++ rest)
+          ≡ cond z (d ∷ at_class k text) (at_class k text) ++ put c rest
+    go true is later =
+        let class_is : ccc d ≡ k = grind only is in
+        rw (means_reorderable c d (omega only (class_is, positive)) (omega only (class_is, less)))
+          (ap (λ it. d ∷ it) later)
+    go false _ later = later
+
+weaker : (k : ℕ) (text : List ℕ) → AtLeast (suc k) text → AtLeast k text
+weaker _ [] _ = tt
+weaker k (c ∷ text) (first, rest) = (omega only first, weaker k text rest)
+
+-- The marks of the lowest class come first, in the order that they had.
+pub order_by_class : (k : ℕ) (text : List ℕ) → 0 < k →
+    order (above k text) ≡ at_class k text ++ order (above (suc k) text)
+unfolding order
+order_by_class _ [] _ = refl
+order_by_class k (c ∷ text) positive = go cases (order_by_class k text positive)
+  where
+    cases : (ccc c < k) ⊎ ((ccc c ≡ k) ⊎ (k < ccc c))
+    cases = omega
+    go : (ccc c < k) ⊎ ((ccc c ≡ k) ⊎ (k < ccc c)) →
+        order (above k text) ≡ at_class k text ++ order (above (suc k) text) →
+        order (above k (c ∷ text)) ≡ at_class k (c ∷ text) ++ order (above (suc k) (c ∷ text))
+    go (inl less) later =
+        let one : leb k (ccc c) ≡ false = grind only less in
+        let two : eqb (ccc c) k ≡ false = grind only less in
+        let three : leb (suc k) (ccc c) ≡ false = grind only less in
+        rw (one, two, three) later
+    go (inr (inl same)) later =
+        let one : leb k (ccc c) ≡ true = grind only same in
+        let two : eqb (ccc c) k ≡ true = grind only same in
+        let three : leb (suc k) (ccc c) ≡ false = grind only same in
+        let rest = at_class k text ++ order (above (suc k) text) in
+        let low : AtLeast (ccc c) rest =
+          subst (λ it. AtLeast it rest) (sym same)
+            (at_least-append k (at_class k text) (order (above (suc k) text)) (at_class-at_least k text)
+              (order-at_least k (above (suc k) text) (weaker k (above (suc k) text) (above-at_least (suc k) text)))) in
+        rw (one, two, three) (ap (put c) later ∙ put_fits c rest (at_least-fits c rest low))
+    go (inr (inr more)) later =
+        let one : leb k (ccc c) ≡ true = grind only more in
+        let two : eqb (ccc c) k ≡ false = grind only more in
+        let three : leb (suc k) (ccc c) ≡ true = grind only more in
+        rw (one, two, three) (ap (put c) later ∙ passes k c text (order (above (suc k) text)) positive more)
+
+all_above : (text : List ℕ) → AtLeast 1 text → above 1 text ≡ text
+all_above [] _ = refl
+all_above (c ∷ text) (first, rest) =
+    let is : leb 1 (ccc c) ≡ true = grind only first in
+    rw is (ap (λ it. c ∷ it) (all_above text rest))
+
+are_low : List (ℕ × ℕ × ℕ) → Bool
+are_low [] = true
+are_low (range ∷ rest) = leb range.2 254 && are_low rest
+
+classes_low : are_low classes ≡ true
+unfolding are_low classes
+classes_low = refl
+
+low_in : (ranges : List (ℕ × ℕ × ℕ)) (c : ℕ) → are_low ranges ≡ true → class_in ranges c < 255
+unfolding are_low
+low_in [] _ _ = omega
+low_in (range ∷ rest) c are = go (leb range.0 c && leb c range.1) (low_in rest c (grind_qf only are))
+  where
+    go : (z : Bool) → class_in rest c < 255 → cond z range.2 (class_in rest c) < 255
+    go true _ = grind only are
+    go false later = later
+
+pub class_low : (c : ℕ) → ccc c < 255
+unfolding ccc
+class_low c = low_in classes c classes_low
+
+none_above : (text : List ℕ) → above 255 text ≡ []
+none_above [] = refl
+none_above (c ∷ text) =
+    let is : leb 255 (ccc c) ≡ false = grind only (class_low c) in
+    rw is (none_above text)
+
+-- No character has a class between the two.
+abbrev pub Leaves : (low high : ℕ) → List ℕ → Type 0
+Leaves _ _ [] = Unit {0}
+Leaves low high (c ∷ text) = ((ccc c ≤ low) ⊎ (high ≤ ccc c)) × Leaves low high text
+
+leaves_above : (low high : ℕ) (text : List ℕ) → low < high → Leaves low high text →
+    above (suc low) text ≡ above high text
+leaves_above _ _ [] _ _ = refl
+leaves_above low high (c ∷ text) less (inl is, rest) =
+    let one : leb (suc low) (ccc c) ≡ false = grind only is in
+    let two : leb high (ccc c) ≡ false = grind only (is, less) in
+    rw (one, two) (leaves_above low high text less rest)
+leaves_above low high (c ∷ text) less (inr is, rest) =
+    let one : leb (suc low) (ccc c) ≡ true = grind only (is, less) in
+    let two : leb high (ccc c) ≡ true = grind only is in
+    rw (one, two) (ap (λ it. c ∷ it) (leaves_above low high text less rest))
+
+leaves-next : (low high lower : ℕ) (text : List ℕ) (c : ℕ) → Leaves low high text → lower ≤ high →
+    (ccc c ≤ low) ⊎ (lower ≤ ccc c) → Leaves low lower (text ++ [ c ])
+leaves-next _ _ _ [] _ _ _ is = (is, tt)
+leaves-next low high lower (d ∷ text) c (inl first, rest) less is =
+    (inl first, leaves-next low high lower text c rest less is)
+leaves-next low high lower (d ∷ text) c (inr first, rest) less is =
+    (inr (omega only (first, less)), leaves-next low high lower text c rest less is)
+
+-- One pass: it has taken the marks of one class from the part that it has seen, and knows the next class there.
+pub record Picks (run before sorted : List ℕ) (class next seen : ℕ) : Type 0 where
+  pub done : List ℕ
+  pub todo : List ℕ
+  pub run_is : run ≡ done ++ todo
+  pub size : length done ≡ seen
+  pub sorted_is : sorted ≡ before ++ at_class class done
+  pub grows : class < next
+  pub high : next ≤ 255
+  pub leaves : Leaves class next done
+
+pub picks-begin : (run before : List ℕ) (class : ℕ) → class < 255 → Picks run before before class 255 0
+picks-begin run before class less =
+    record {
+      done = []; todo = run; run_is = refl; size = refl; sorted_is = sym (append-nil before); grows = less; high = omega;
+      leaves = tt;
+    }
+
+-- What the pass does with a mark.
+pub data Pick (sorted later : List ℕ) (class next lower c : ℕ) : Type 0 where
+  takes : ccc c ≡ class → later ≡ sorted ++ [ c ] → lower ≡ next → Pick sorted later class next lower c
+  lowers : class < ccc c → ccc c < next → later ≡ sorted → lower ≡ ccc c → Pick sorted later class next lower c
+  leaves_it : (ccc c ≤ class) ⊎ (next ≤ ccc c) → ccc c ≢ class → later ≡ sorted → lower ≡ next →
+      Pick sorted later class next lower c
+
+pub picks-next : {run before sorted later : List ℕ} {class next lower seen : ℕ} (c : ℕ) →
+    Picks run before sorted class next seen → get_elem? run seen ≡ some c → Pick sorted later class next lower c →
+    Picks run before later class lower (seen + 1)
+picks-next {run} {before} {sorted} {later} {class} {next} {lower} {seen} c it found way =
+    let (more, todo_is) =
+      split_at it.done it.todo seen c it.size (ap (λ list. get_elem? list seen) (sym it.run_is) ∙ found) in
+    record {
+      done = it.done ++ [ c ]; todo = more;
+      run_is = it.run_is ∙ ap (λ list. it.done ++ list) todo_is ∙ sym (append_assoc it.done [ c ] more);
+      size = length-append it.done [ c ] ∙ omega only it.size;
+      sorted_is = sorted_is way ∙ ap (λ list. before ++ list) (sym (at_class-append class it.done [ c ]));
+      grows = grows way;
+      high = high way;
+      leaves = leaves way;
+    }
+  where
+    sorted_is : Pick sorted later class next lower c →
+        later ≡ before ++ (at_class class it.done ++ cond (eqb (ccc c) class) [ c ] [])
+    sorted_is (takes same is _) =
+        let test : eqb (ccc c) class ≡ true = grind only same in
+        rw test (is ∙ ap (λ list. list ++ [ c ]) it.sorted_is ∙ append_assoc before (at_class class it.done) [ c ])
+    sorted_is (lowers more _ is _) =
+        let test : eqb (ccc c) class ≡ false = grind only more in
+        rw test (is ∙ it.sorted_is ∙ ap (λ list. before ++ list) (sym (append-nil (at_class class it.done))))
+    sorted_is (leaves_it _ differ is _) =
+        let test : eqb (ccc c) class ≡ false = grind only differ in
+        rw test (is ∙ it.sorted_is ∙ ap (λ list. before ++ list) (sym (append-nil (at_class class it.done))))
+    grows : Pick sorted later class next lower c → class < lower
+    grows (takes _ _ is) = omega only (is, it.grows)
+    grows (lowers more _ _ is) = omega only (is, more)
+    grows (leaves_it _ _ _ is) = omega only (is, it.grows)
+    high : Pick sorted later class next lower c → lower ≤ 255
+    high (takes _ _ is) = omega only (is, it.high)
+    high (lowers _ less _ is) = omega only (is, less, it.high)
+    high (leaves_it _ _ _ is) = omega only (is, it.high)
+    leaves : Pick sorted later class next lower c → Leaves class lower (it.done ++ [ c ])
+    leaves (takes same _ is) =
+        leaves-next class next lower it.done c it.leaves (omega only is) (inl (omega only same))
+    leaves (lowers _ less _ is) =
+        leaves-next class next lower it.done c it.leaves (omega only (is, less)) (inr (omega only is))
+    leaves (leaves_it outside _ _ is) =
+        leaves-next class next lower it.done c it.leaves (omega only is) (
+          elim outside [ inl low ↦ inl low | inr high ↦ inr (omega only (is, high)) ])
+
+-- The passes so far.
+pub record Passes (run sorted : List ℕ) (class : ℕ) : Type 0 where
+  pub result : order run ≡ sorted ++ order (above class run)
+  pub low : 0 < class
+  pub high : class ≤ 255
+
+pub passes-begin : (run : List ℕ) → AtLeast 1 run → Passes run [] 1
+passes-begin run marks = record { result = ap order (sym (all_above run marks)); low = omega; high = omega }
+
+nothing_left : (run sorted : List ℕ) (class : ℕ) → Passes run sorted class → class ≡ 255 → sorted ≡ order run
+unfolding order
+nothing_left run sorted class it is =
+    sym (it.result ∙ ap (λ k. sorted ++ order (above k run)) is ∙ ap (λ list. sorted ++ order list) (none_above run)
+    ∙ append-nil sorted)
+
+pub passes-room : {run sorted : List ℕ} {class : ℕ} → Passes run sorted class → length sorted < length run → class < 255
+passes-room {run} {sorted} {class} it short =
+    let cases : (class < 255) ⊎ (class ≡ 255) = omega only it.high in
+    elim cases [
+      inl less ↦ less
+    | inr is ↦ absurd (omega only (ap length (nothing_left run sorted class it is), order-length run, short))
+    ]
+
+pub passes-next : {run before sorted : List ℕ} {class next seen : ℕ} → Passes run before class →
+    Picks run before sorted class next seen → length run ≤ seen → Passes run sorted next
+passes-next {run} {before} {sorted} {class} {next} {seen} it pass past =
+    let nothing : pass.todo ≡ [] =
+      is_empty pass.done pass.todo (omega only (past, ap length pass.run_is, pass.size)) in
+    let all : run ≡ pass.done = pass.run_is ∙ ap (λ list. pass.done ++ list) nothing ∙ append-nil pass.done in
+    record {
+      result =
+        it.result ∙ ap (λ list. before ++ list) (order_by_class class run it.low)
+        ∙ ap (λ list. before ++ (at_class class list ++ order (above (suc class) list))) all
+        ∙ sym (append_assoc before (at_class class pass.done) (order (above (suc class) pass.done)))
+        ∙ ap (λ list. list ++ order (above (suc class) pass.done)) (sym pass.sorted_is)
+        ∙ ap (λ list. sorted ++ order list) (leaves_above class next pass.done pass.grows pass.leaves)
+        ∙ ap (λ list. sorted ++ order (above next list)) (sym all);
+      low = omega only (it.low, pass.grows);
+      high = pass.high;
+    }
+
+pub passes-end : {run sorted : List ℕ} {class : ℕ} → Passes run sorted class → length run ≤ length sorted →
+    sorted ≡ order run
+passes-end {run} {sorted} {class} it long =
+    let nothing : order (above class run) ≡ [] =
+      is_empty sorted (order (above class run)) (omega only (long, ap length it.result, order-length run)) in
+    sym (it.result ∙ ap (λ list. sorted ++ list) nothing ∙ append-nil sorted)
+
+-- ---- Writing the sorted run back
+
+pub record Copied (original sorted now : List ℕ) (start i : ℕ) : Type 0 where
+  pub now_is : now ≡ (take start original ++ take i sorted) ++ drop (start + i) original
+  pub size : length (take start original ++ take i sorted) ≡ start + i
+
+pub copied-begin : (text sorted : List ℕ) (start : ℕ) → start ≤ length text → Copied text sorted text start 0
+copied-begin text sorted start less =
+    let nothing : take start text ++ take 0 sorted ≡ take start text = append-nil (take start text) in
+    record {
+      now_is =
+        sym (take-append-drop start text) ∙ ap (λ it. take start text ++ it) (ap (λ it. drop it text) omega)
+        ∙ ap (λ it. it ++ drop (start + 0) text) (sym nothing);
+      size = ap length nothing ∙ grind only (lengths, less);
+    }
+
+pub copied-next : {original sorted now later : List ℕ} {start i : ℕ} (c : ℕ) → Copied original sorted now start i →
+    get_elem? sorted i ≡ some c → start + i < length original → later ≡ set now (start + i) c →
+    Copied original sorted later start (i + 1)
+copied-next {original} {sorted} {now} {later} {start} {i} c it found inside later_is =
+    let (x, at) = has_some original (start + i) inside in
+    let front = take start original ++ take i sorted in
+    let longer : (take start original ++ take (i + 1) sorted) ≡ front ++ [ c ] =
+      ap (λ list. take start original ++ list) (take_next sorted i found)
+      ∙ sym (append_assoc (take start original) (take i sorted) [ c ]) in
+    let rest : drop (start + i + 1) original ≡ drop (start + (i + 1)) original = ap (λ n. drop n original) omega in
+    record {
+      now_is =
+        later_is
+        ∙ ap (λ list. set list (start + i) c) (it.now_is ∙ ap (λ list. front ++ list) (drop_next original (start + i) at))
+        ∙ set_there front x (drop (start + i + 1) original) (start + i) c it.size
+        ∙ sym (append_assoc front [ c ] (drop (start + i + 1) original))
+        ∙ ap (λ list. (front ++ [ c ]) ++ list) rest ∙ ap (λ list. list ++ drop (start + (i + 1)) original) (sym longer);
+      size = ap length longer ∙ omega only (length-append front [ c ], it.size);
+    }
+
+pub copied-length : {original sorted now : List ℕ} {start i : ℕ} → Copied original sorted now start i →
+    start + i ≤ length original → length now ≡ length original
+copied-length {original} {sorted} {now} {start} {i} it less =
+    ap length it.now_is
+    ∙ omega only
+      (length-append (take start original ++ take i sorted) (drop (start + i) original), it.size,
+      length-drop (start + i) original, less)
+
+pub copied-end : {original sorted now : List ℕ} {start i : ℕ} → Copied original sorted now start i →
+    length sorted ≤ i → now ≡ take start original ++ (sorted ++ drop (start + i) original)
+copied-end {original} {sorted} {now} {start} {i} it past =
+    it.now_is
+    ∙ ap (λ list. (take start original ++ list) ++ drop (start + i) original) (take_all i sorted past)
+    ∙ append_assoc (take start original) sorted (drop (start + i) original)
+  where
+    take_all : (n : ℕ) (list : List ℕ) → length list ≤ n → take n list ≡ list
+    take_all zero [] _ = refl
+    take_all (suc _) [] _ = refl
+    take_all zero (_ ∷ _) long = absurd (omega only long)
+    take_all (suc n) (x ∷ list) long = ap (λ it. x ∷ it) (take_all n list (omega only long))
+
+-- ---- Composing in place
+
+-- Where the algorithm is, if `done` is what it has kept and `rest` is to come.
+pub data Composes (original done rest : List ℕ) (starter last : ℕ) : Type 0 where
+  before_any : starter ≡ length original → compose original ≡ done ++ compose rest → IsOrdered rest →
+      Composes original done rest starter last
+  after_one : (pre : List ℕ) (l : ℕ) (between : List ℕ) → done ≡ pre ++ l ∷ between → length pre ≡ starter →
+      compose original ≡ pre ++ compose_after l between rest → AtLeast 1 between → IsOrdered (between ++ rest) →
+      last_class 0 between ≡ last → Composes original done rest starter last
+
+pub record Composing (original now : List ℕ) (starter last kept i : ℕ) : Type 0 where
+  pub done : List ℕ
+  pub gap : List ℕ
+  pub rest : List ℕ
+  pub now_is : now ≡ done ++ (gap ++ rest)
+  pub keeps : length done ≡ kept
+  pub reads : length done + length gap ≡ i
+  pub same_length : length now ≡ length original
+  pub state : Composes original done rest starter last
+
+pub composing-begin : (text : List ℕ) → IsOrdered text → Composing text text (length text) 0 0 0
+composing-begin text sorted =
+    record {
+      done = []; gap = []; rest = text; now_is = refl; keeps = refl; reads = refl; same_length = refl;
+      state = before_any refl refl sorted;
+    }
+
+-- The last of some ordered marks has the highest class.
+last_most : (c : ℕ) (marks : List ℕ) → AtLeast 1 marks → IsOrdered (c ∷ marks) → ccc c ≤ last_class (ccc c) marks
+unfolding is_reorderable
+last_most _ [] _ _ = omega
+last_most c (d ∷ marks) (some_d, more) (fits, rest) =
+    let up : ccc c ≤ ccc d = grind only (fits, some_d) in
+    omega only (up, last_most d marks more rest)
+
+empty_free : (between : List ℕ) (c : ℕ) → length between ≡ 0 → is_blocked between c ≡ false
+unfolding is_blocked
+empty_free [] _ _ = refl
+empty_free (_ ∷ _) _ is = absurd (omega only is)
+
+last_free : (between : List ℕ) (n c : ℕ) → AtLeast 1 between → IsOrdered between → last_class n between < ccc c →
+    is_blocked between c ≡ false
+unfolding is_blocked is_reorderable
+last_free [] _ _ _ _ _ = refl
+last_free (b ∷ []) _ c (some_b, _) _ less = grind only (some_b, less)
+last_free (b ∷ d ∷ between) n c (some_b, (some_d, more)) (fits, rest) less =
+    let later : is_blocked (d ∷ between) c ≡ false = last_free (d ∷ between) (ccc b) c (some_d, more) rest less in
+    let least : (ccc d ≤ last_class (ccc b) (d ∷ between)) = last_most d between more rest in
+    let up : ccc b ≤ ccc d = grind only (fits, some_d) in
+    let first : eqb (ccc b) 0 || leb (ccc c) (ccc b) ≡ false = grind only (some_b, up, least, less) in
+    grind_qf only (first, later)
+
+last_blocks : (between : List ℕ) (n c : ℕ) → 0 < length between → ccc c ≤ last_class n between →
+    is_blocked between c ≡ true
+unfolding is_blocked
+last_blocks [] _ _ some_b _ = absurd (omega only some_b)
+last_blocks (b ∷ []) _ c _ less = grind only less
+last_blocks (b ∷ d ∷ between) _ c _ less =
+    let later : is_blocked (d ∷ between) c ≡ true = last_blocks (d ∷ between) (ccc b) c omega less in
+    grind_qf only later
+
+compose_starter : (c : ℕ) (text : List ℕ) → ccc c ≡ 0 → compose (c ∷ text) ≡ compose_after c [] text
+unfolding compose
+compose_starter c text is = let test : eqb (ccc c) 0 ≡ true = grind only is in rw test refl
+
+compose_mark : (c : ℕ) (text : List ℕ) → 0 < ccc c → compose (c ∷ text) ≡ c ∷ compose text
+unfolding compose
+compose_mark c text some_c = let test : eqb (ccc c) 0 ≡ false = grind only some_c in rw test refl
+
+mod _ {original now : List ℕ} {starter last kept i : ℕ} (it : Composing original now starter last kept i) where
+  read_already : length (it.done ++ it.gap) ≡ i
+  read_already = length-append it.done it.gap ∙ it.reads
+
+  pub composing-next : (c : ℕ) → get_elem? now i ≡ some c → (rest : List ℕ) × (it.rest ≡ c ∷ rest)
+  composing-next c found =
+      split_at (it.done ++ it.gap) it.rest i c read_already
+        (ap (λ list. get_elem? list i) (append_assoc it.done it.gap it.rest ∙ sym it.now_is) ∙ found)
+
+  pub composing-bounds : kept ≤ i
+  composing-bounds = omega only (it.keeps, it.reads)
+
+  -- The character composes with the last starter.
+  pub composing-found : (l c p : ℕ) (later : List ℕ) → get_elem? now i ≡ some c → starter < kept → i < length now →
+      (starter + 1 ≡ kept) ⊎ (last < ccc c) → get_elem? now starter ≡ some l → composite l c ≡ some p →
+      later ≡ set now starter p → Composing original later starter last kept (i + 1)
+  composing-found l c p later found after_starter inside free at_starter composite_is later_is =
+      go it.state
+    where
+      next : (rest : List ℕ) × (it.rest ≡ c ∷ rest)
+      next = composing-next c found
+      go : Composes original it.done it.rest starter last → Composing original later starter last kept (i + 1)
+      go (before_any is _ _) = absurd (omega only (is, after_starter, inside, it.same_length, composing-bounds))
+      go (after_one pre l' between done_is pre_is result marks sorted last_is) =
+          let whole : now ≡ pre ++ l' ∷ (between ++ (it.gap ++ it.rest)) =
+            it.now_is ∙ ap (λ list. list ++ (it.gap ++ it.rest)) done_is
+            ∙ append_assoc pre (l' ∷ between) (it.gap ++ it.rest) in
+          let same : l' ≡ l =
+            some_inj.0 (sym (at_there pre l' (between ++ (it.gap ++ it.rest)) starter pre_is)
+              ∙ ap (λ list. get_elem? list starter) (sym whole) ∙ at_starter) in
+          let sizes : kept ≡ starter + suc (length between) =
+            sym it.keeps ∙ ap length done_is ∙ length-append pre (l' ∷ between) ∙ omega only pre_is in
+          let unblocked : is_blocked between c ≡ false =
+            elim free [
+              inl next_to ↦ empty_free between c (omega only (sizes, next_to))
+            | inr less ↦
+                last_free between 0 c marks (ordered_left between it.rest sorted) (omega only (less, last_is))
+            ] in
+          record {
+            done = pre ++ p ∷ between; gap = it.gap ++ [ c ]; rest = next.0;
+            now_is =
+              later_is ∙ ap (λ list. set list starter p) whole
+              ∙ set_there pre l' (between ++ (it.gap ++ it.rest)) starter p pre_is
+              ∙ ap (λ list. pre ++ p ∷ (between ++ (it.gap ++ list))) next.1
+              ∙ ap (λ list. pre ++ p ∷ (between ++ list)) (sym (append_assoc it.gap [ c ] next.0))
+              ∙ sym (append_assoc pre (p ∷ between) ((it.gap ++ [ c ]) ++ next.0));
+            keeps = length-append pre (p ∷ between) ∙ omega only (pre_is, sizes);
+            reads =
+              omega only
+                (length-append pre (p ∷ between), length-append it.gap [ c ], pre_is, sizes, it.keeps, it.reads);
+            same_length = ap length later_is ∙ length-set now starter p ∙ it.same_length;
+            state =
+              after_one pre p between refl pre_is
+                (result ∙ ap (λ list. pre ++ compose_after l' between list) next.1
+                ∙ ap (λ list. pre ++ list)
+                  (composes_free l' between c p next.0 unblocked (ap (λ l. composite l c) same ∙ composite_is)))
+                marks (without between c next.0 unblocked (subst (λ list. IsOrdered (between ++ list)) next.1 sorted))
+                last_is;
+          }
+
+  -- The character stays: what could compose it with the last starter isn't met.
+  pub composing-keep : (c place : ℕ) (later : List ℕ) → get_elem? now i ≡ some c → i < length now →
+      ((kept ≤ starter) ⊎ (((starter + 1 ≢ kept) × (ccc c ≤ last))
+        ⊎ ((l : ℕ) × (get_elem? now starter ≡ some l) × (composite l c ≡ none)))) →
+      (ccc c ≡ 0 → place ≡ kept) → (0 < ccc c → place ≡ starter) → later ≡ set now kept c →
+      Composing original later place (ccc c) (kept + 1) (i + 1)
+  composing-keep c place later found inside stuck if_starter if_mark later_is =
+      record {
+        done = it.done ++ [ c ]; gap = shifted.0; rest = next.0;
+        now_is =
+          later_is
+          ∙ ap (λ list. set list kept c)
+            (it.now_is ∙ ap (λ list. it.done ++ (it.gap ++ list)) next.1 ∙ ap (λ list. it.done ++ list) shifted.3)
+          ∙ set_there it.done shifted.1 (shifted.0 ++ next.0) kept c it.keeps
+          ∙ sym (append_assoc it.done [ c ] (shifted.0 ++ next.0));
+        keeps = length-append it.done [ c ] ∙ omega only it.keeps;
+        reads = omega only (length-append it.done [ c ], shifted.2, it.reads);
+        same_length = ap length later_is ∙ length-set now kept c ∙ it.same_length;
+        state = go it.state;
+      }
+    where
+      next : (rest : List ℕ) × (it.rest ≡ c ∷ rest)
+      next = composing-next c found
+      shift : (gap rest : List ℕ) →
+          (more : List ℕ) × (x : ℕ) × (length more ≡ length gap) × (gap ++ c ∷ rest ≡ x ∷ (more ++ rest))
+      shift [] rest = ([], c, refl, refl)
+      shift (x ∷ gap) rest =
+          (gap ++ [ c ], x, length-append gap [ c ] ∙ omega, ap (λ list. x ∷ list) (sym (append_assoc gap [ c ] rest)))
+      shifted : (more : List ℕ) × (x : ℕ) × (length more ≡ length it.gap)
+          × (it.gap ++ c ∷ next.0 ≡ x ∷ (more ++ next.0))
+      shifted = shift it.gap next.0
+      sort_of : (ccc c ≡ 0) ⊎ (0 < ccc c)
+      sort_of = omega
+      go : Composes original it.done it.rest starter last →
+          Composes original (it.done ++ [ c ]) next.0 place (ccc c)
+      go (before_any is result sorted) =
+          let later_sorted : IsOrdered (c ∷ next.0) = subst IsOrdered next.1 sorted in
+          let so_far = result ∙ ap (λ list. it.done ++ compose list) next.1 in
+          elim sort_of [
+            inl zero_c ↦
+              after_one it.done c [] refl (it.keeps ∙ sym (if_starter zero_c))
+                (so_far ∙ ap (λ list. it.done ++ list) (compose_starter c next.0 zero_c)) tt later_sorted.1 (sym zero_c)
+          | inr some_c ↦
+              before_any (if_mark some_c ∙ is)
+                (so_far ∙ ap (λ list. it.done ++ list) (compose_mark c next.0 some_c)
+                ∙ sym (append_assoc it.done [ c ] (compose next.0)))
+                later_sorted.1
+          ]
+      go (after_one pre l between done_is pre_is result marks sorted last_is) =
+          let here : IsOrdered (between ++ c ∷ next.0) = subst (λ list. IsOrdered (between ++ list)) next.1 sorted in
+          let so_far = result ∙ ap (λ list. pre ++ compose_after l between list) next.1 in
+          let done_more : it.done ++ [ c ] ≡ pre ++ l ∷ (between ++ [ c ]) =
+            ap (λ list. list ++ [ c ]) done_is ∙ append_assoc pre (l ∷ between) [ c ] in
+          let whole : now ≡ pre ++ l ∷ (between ++ (it.gap ++ it.rest)) =
+            it.now_is ∙ ap (λ list. list ++ (it.gap ++ it.rest)) done_is
+            ∙ append_assoc pre (l ∷ between) (it.gap ++ it.rest) in
+          let sizes : kept ≡ starter + suc (length between) =
+            sym it.keeps ∙ ap length done_is ∙ length-append pre (l ∷ between) ∙ omega only pre_is in
+          let never : (p : ℕ) → is_blocked between c ≡ false → composite l c ≡ some p → ⊥ =
+            λ p free composite_is.
+              elim stuck [
+                inl past ↦ absurd (omega only (past, sizes))
+              | inr (inl (apart, low)) ↦
+                  let some_between : 0 < length between = omega only (sizes, apart) in
+                  absurd (cc only (free, last_blocks between 0 c some_between (omega only (low, last_is))))
+              | inr (inr (l', at, none_is)) ↦
+                  let same : l ≡ l' =
+                    some_inj.0 (sym (at_there pre l (between ++ (it.gap ++ it.rest)) starter pre_is)
+                      ∙ ap (λ list. get_elem? list starter) (sym whole) ∙ at) in
+                  absurd (cc only (composite_is, none_is, same))
+              ] in
+          elim (step l between c) [
+            composes p free composite_is _ ↦ absurd (never p free composite_is)
+          | starts _ zero_c then ↦
+              after_one it.done c [] refl (it.keeps ∙ sym (if_starter zero_c))
+                (so_far ∙ ap (λ list. pre ++ list) (then next.0)
+                ∙ sym (append_assoc pre (l ∷ between) (compose_after c [] next.0))
+                ∙ ap (λ list. list ++ compose_after c [] next.0) (sym done_is))
+                tt (ordered_right between (c ∷ next.0) here).1 (sym zero_c)
+          | stays _ some_c then ↦
+              after_one pre l (between ++ [ c ]) done_more (pre_is ∙ sym (if_mark some_c))
+                (so_far ∙ ap (λ list. pre ++ list) (then next.0))
+                (at_least-append 1 between [ c ] marks (some_c, tt))
+                (subst IsOrdered (sym (append_assoc between [ c ] next.0)) here) (last_class-append 0 between c)
+          ]
+
+  pub composing-end : length now ≤ i → take kept now ≡ compose original
+  unfolding compose compose_after
+  composing-end past =
+      let nothing : it.rest ≡ [] =
+        is_empty (it.done ++ it.gap) it.rest
+          (omega only (past, ap length (it.now_is ∙ sym (append_assoc it.done it.gap it.rest)), read_already)) in
+      ap (take kept) it.now_is ∙ take_there it.done (it.gap ++ it.rest) kept it.keeps ∙ go nothing it.state
+    where
+      go : it.rest ≡ [] → Composes original it.done it.rest starter last → it.done ≡ compose original
+      go nothing (before_any _ result _) =
+          sym (result ∙ ap (λ list. it.done ++ compose list) nothing ∙ append-nil it.done)
+      go nothing (after_one pre l between done_is _ result _ _ _) =
+          done_is ∙ sym (result ∙ ap (λ list. pre ++ compose_after l between list) nothing)

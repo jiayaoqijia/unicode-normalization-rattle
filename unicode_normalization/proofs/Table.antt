@@ -1,0 +1,125 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Reading a character's row.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Table ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.crate.needs use
+    table-canonical-invariant_of-result-goal, table-compatible-invariant_of-result-goal,
+    table-impl-Row-is_whole-returns-goal, table-impl-Row-parts-returns-goal,
+    table-impl-Table-row-in_bounds-self-rows-goal, table-impl-Table-row-invariant_of-result-goal
+use Rattle.unicode_normalization.crate.proofs.Tables as tables
+from Rattle.unicode_normalization.specs use decomposition, is_syllable
+from Rattle.unicode_normalization.specs.Laws.Walk use beyond-plain, halves_at, plain-says
+from Rattle.unicode_normalization.specs.Rows use Says, halves
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub table-canonical-invariant_of-result {𝓁} : table-canonical-invariant_of-result-goal {𝓁}
+table-canonical-invariant_of-result _ = record { right = tables.canonical_table {𝓁} }
+
+pub table-compatible-invariant_of-result {𝓁} : table-compatible-invariant_of-result-goal {𝓁}
+table-compatible-invariant_of-result _ = record { right = tables.compatible_table {𝓁} }
+
+pub table-impl-Table-row-in_bounds-self-rows {𝓁} : table-impl-Table-row-in_bounds-self-rows-goal {𝓁}
+table-impl-Table-row-in_bounds-self-rows known =
+    let c = known.args.c in
+    let found = known.invariant_of-self.right c (omega only (known.if-code-lt196608.is, known.code.is)) in
+    let same_block : found.0 ≡ known.element-self-index.value =
+      cc only (found.2, known.element-self-index.is, known.code.is) in
+    let pair = halves_at known.fields_of-self.rows.now (found.0 * 64 + c % 64) found.1 found.3 in
+    let bound : (found.0 * 64 + c % 64) / 2 < length known.fields_of-self.rows.now =
+      at_bound known.fields_of-self.rows.now ((found.0 * 64 + c % 64) / 2) pair.1 in
+    omega only (bound, same_block, known.at.is, known.code.is)
+
+-- The half of the pair that the code takes is the row.
+same_row : (rows : List ℕ) (found_at at pair row taken : ℕ) → get_elem? (halves rows) found_at ≡ some row →
+    found_at ≡ at → get_elem? rows (at / 2) ≡ some pair →
+    ((at % 2 ≡ 0) × (taken ≡ pair % 2 ^ 32)) ⊎ ((¬ (at % 2 ≡ 0)) × (taken ≡ pair / 2 ^ 32)) → row ≡ taken
+same_row rows found_at at pair row taken is same at_pair ways =
+    let half = halves_at rows found_at row is in
+    let same_pair : half.0 ≡ pair =
+      let moved : get_elem? rows (at / 2) ≡ some half.0 = ap (λ it. get_elem? rows (it / 2)) (sym same) ∙ half.1 in
+      cc only (moved, at_pair) in
+    elim ways [
+      inl way ↦
+        let even : eqb (found_at % 2) 0 ≡ true = grind only (way.0, same) in
+        half.2 ∙ rw (even, same_pair) (sym way.1)
+    | inr way ↦
+        let odd : eqb (found_at % 2) 0 ≡ false = grind only (way.0, same) in
+        half.2 ∙ rw (odd, same_pair) (sym way.1)
+    ]
+
+pub table-impl-Table-row-invariant_of-result {𝓁} : table-impl-Table-row-invariant_of-result-goal {𝓁}
+table-impl-Table-row-invariant_of-result known =
+    record {
+      right =
+        elim known.if-code-lt196608.branch [
+          inl way ↦
+            let c = known.args.c in
+            let found = known.invariant_of-self.right c (omega only (way.if-code-lt196608.is, known.code.is)) in
+            let same_block : found.0 ≡ way.element-self-index.value =
+              cc only (found.2, way.element-self-index.is, known.code.is) in
+            let is =
+              same_row known.fields_of-self.rows.now (found.0 * 64 + c % 64) way.at.result way.element-self-rows.value
+                found.1 way.if-at-eq0.row found.3 (omega only (same_block, way.at.is, known.code.is))
+                way.element-self-rows.is (
+                elim way.if-at-eq0.branch [
+                  inl even ↦ inl (even.if-at-eq0.is, even.row-is ∙ even.row.is)
+                | inr odd ↦ inr (odd.if-at-eq0.is, odd.row-is ∙ odd.row.is)
+                ]) in
+            subst (Says known.fields_of-self.compatible known.fields_of-self.pool.now c) (is ∙ sym way.row-is) found.4
+        | inr way ↦
+            subst (Says known.fields_of-self.compatible known.fields_of-self.pool.now known.args.c) (sym way.row-is)
+              (plain-says known.fields_of-self.compatible known.fields_of-self.pool.now known.args.c
+                (beyond-plain known.fields_of-self.compatible known.args.c
+                  (omega only (way.if-code-lt196608.is, known.code.is)) (omega only known.ranges.c-is_char)))
+        ];
+    }
+
+isn't_equal : (xs ys : List ℕ) → xs ≢ ys → text_eq xs ys ≡ false
+isn't_equal xs ys differ = go (text_eq xs ys) refl
+  where
+    go : (b : Bool) → text_eq xs ys ≡ b → text_eq xs ys ≡ false
+    go true is = absurd (differ ((text_eq-eq xs ys).0 is))
+    go false is = is
+
+take_nothing : (n : ℕ) → take {A = ℕ} n [] ≡ []
+take_nothing zero = refl
+take_nothing (suc _) = refl
+
+take_from : (n m : ℕ) (list : List ℕ) → drop n (take (n + m) list) ≡ take m (drop n list)
+take_from zero m list = ap (λ it. take it list) omega
+take_from (suc n) m [] = ap (drop (suc n)) (take_nothing (suc n + m)) ∙ sym (take_nothing m)
+take_from (suc n) m (x ∷ list) =
+    ap (λ it. drop (suc n) (take it (x ∷ list))) {x = suc n + m} {y = suc (n + m)} omega ∙ take_from n m list
+
+pub table-impl-Row-parts-returns {𝓁} : table-impl-Row-parts-returns-goal {𝓁}
+table-impl-Row-parts-returns known =
+    let row = known.fields_of-self.row in
+    let pool = known.fields_of-self.pool.now in
+    let k = known.fields_of-self.compatible in
+    let c = known.fields_of-self.c in
+    let self_is = known.fields_of-self.is in
+    let isn't : is_syllable c ≡ false = sym (ap (λ it. is_syllable it.c) self_is) ∙ known.requires.syllable in
+    let differ : decomposition k c ≢ [ c ] =
+      λ same. known.requires.whole
+        (ap (λ it. decomposition it.compatible it.c) self_is ∙ same ∙ sym (ap (λ it. [ it.c ]) self_is)) in
+    let parts = known.invariant_of-self.right.parts isn't (isn't_equal (decomposition k c) [ c ] differ) in
+    known.index.ensures.value
+    ∙ ap (λ it. drop it (take (it + known.len.result) pool)) known.start.is
+    ∙ ap (λ it. drop (row / 0x40000) (take (row / 0x40000 + it) pool)) known.len.is
+    ∙ take_from (row / 0x40000) (row / 256 % 32) pool ∙ parts.1
+    ∙ sym (ap (λ it. decomposition it.compatible it.c) self_is)

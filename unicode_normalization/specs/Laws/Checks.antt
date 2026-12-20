@@ -1,0 +1,129 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One character of the quick check, as the code looks at it.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.unicode_normalization.specs use
+    ccc, check_from, compose, decomposition, form, is_second, order, quick_check, quick_property, starts_with_second
+from Rattle.unicode_normalization.specs.Laws.Ordering use order_is
+from Rattle.unicode_normalization.specs.Laws.Quick use composed_is, decomposed_is
+from Rattle.unicode_normalization.specs.Laws.Steps use decompose-one
+from Rattle.unicode_normalization.specs.Laws.Tables use facts
+from Rattle.unicode_normalization.specs.Laws.Walk use IsPlain, plain-kept
+from Rattle.unicode_normalization.specs.Rows use is_kept
+from Rattle.unicode_normalization.types use Maybe, No, Yes, quick-IsNormalized as IsNormalized
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bool_iff : (a b : Bool) → (a ≡ true ↔ b ≡ true) → a ≡ b
+bool_iff true true _ = refl
+bool_iff false false _ = refl
+bool_iff true false both = absurd (cc only (both.0 refl))
+bool_iff false true both = absurd (cc only (both.1 refl))
+
+alone_form : (k composed : Bool) (c : ℕ) →
+    form k composed [ c ] ≡ cond composed (compose (decomposition k c)) (decomposition k c)
+alone_form k false c =
+    decomposed_is k [ c ] ∙ ap order (decompose-one k c) ∙ order_is (decomposition k c) ((facts k).ordered c)
+alone_form k true c =
+    composed_is k [ c ] ∙ ap (λ it. compose (order it)) (decompose-one k c)
+    ∙ ap compose (order_is (decomposition k c) ((facts k).ordered c))
+
+-- The property is No exactly where the code finds that the character changes.
+pub property_is : (k composed : Bool) (c : ℕ) →
+    quick_property k composed c
+      ≡ cond (cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]))
+          (cond (composed && starts_with_second (decomposition k c)) Maybe Yes) No
+unfolding quick_property is_kept
+property_is k false c = ap (λ it. cond (text_eq it [ c ]) Yes No) (alone_form k false c)
+property_is k true c =
+    ap (λ it. cond (text_eq it [ c ]) (cond (starts_with_second (decomposition k c)) Maybe Yes) No) (alone_form k true c)
+
+-- A character in its place, and in the form by itself.
+pub check-next : (k composed : Bool) (last : ℕ) (result : IsNormalized) (c : ℕ) (text : List ℕ) →
+    ltb (ccc c) last && ltb 0 (ccc c) ≡ false → cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ true →
+    check_from k composed last result (c ∷ text)
+      ≡ check_from k composed (ccc c) (cond (composed && starts_with_second (decomposition k c)) Maybe result) text
+unfolding check_from
+check-next k composed last result c text placed whole =
+    rw (placed, property_is k composed c, whole) (go (composed && starts_with_second (decomposition k c)))
+  where
+    go : (b : Bool) →
+        elim (cond b Maybe Yes) [
+          Yes ↦ check_from k composed (ccc c) result text
+        | No ↦ No
+        | Maybe ↦ check_from k composed (ccc c) Maybe text
+        ] ≡ check_from k composed (ccc c) (cond b Maybe result) text
+    go true = refl
+    go false = refl
+
+-- A character out of place, or not in the form by itself.
+pub check-stop : (k composed : Bool) (last : ℕ) (result : IsNormalized) (c : ℕ) (text : List ℕ) →
+    (ltb (ccc c) last && ltb 0 (ccc c) ≡ true) ⊎ (cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ false) →
+    check_from k composed last result (c ∷ text) ≡ No
+unfolding check_from
+check-stop k composed last result c text (inl placed) = rw placed refl
+check-stop k composed last result c text (inr changed) =
+    go (ltb (ccc c) last && ltb 0 (ccc c))
+  where
+    go : (b : Bool) →
+        cond b No (
+          elim (quick_property k composed c) [
+            Yes ↦ check_from k composed (ccc c) result text
+          | No ↦ No
+          | Maybe ↦ check_from k composed (ccc c) Maybe text
+          ]) ≡ No
+    go true = refl
+    go false = rw (property_is k composed c, changed) refl
+
+-- A character that the code passes over without a look at the tables.
+pub check-plain : (k composed : Bool) (last : ℕ) (result : IsNormalized) (c : ℕ) (text : List ℕ) → IsPlain k c →
+    check_from k composed last result (c ∷ text) ≡ check_from k composed 0 result text
+check-plain k composed last result c text plain =
+    let placed : ltb (ccc c) last && ltb 0 (ccc c) ≡ false = rw plain.starter (grind_qf) in
+    let whole : cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ true =
+      go composed (plain-kept k c plain) ((text_eq-eq (decomposition k c) [ c ]).1 plain.atom) in
+    let no_second : composed && starts_with_second (decomposition k c) ≡ false =
+      rw (plain.atom) (unfold starts_with_second in grind_qf only (plain.alone)) in
+    check-next k composed last result c text placed whole ∙ rw (plain.starter, no_second) refl
+  where
+    go : (composed : Bool) → is_kept k c ≡ true → text_eq (decomposition k c) [ c ] ≡ true →
+        cond composed (is_kept k c) (text_eq (decomposition k c) [ c ]) ≡ true
+    go true kept _ = kept
+    go false _ atom = atom
+
+-- A check for a decomposed form never says Maybe.
+pub decomposed-never_maybe : (k : Bool) (last : ℕ) (text : List ℕ) → check_from k false last Yes text ≢ Maybe
+unfolding check_from
+decomposed-never_maybe k last [] = λ isn't. cc only isn't
+decomposed-never_maybe k last (c ∷ text) =
+    go (ltb (ccc c) last && ltb 0 (ccc c)) (decomposed-never_maybe k (ccc c) text)
+  where
+    go2 : (t : Bool) → check_from k false (ccc c) Yes text ≢ Maybe →
+        elim (cond t Yes No) [
+          Yes ↦ check_from k false (ccc c) Yes text
+        | No ↦ No
+        | Maybe ↦ check_from k false (ccc c) Maybe text
+        ] ≢ Maybe
+    go2 true later = later
+    go2 false _ = λ isn't. cc only isn't
+    go : (b : Bool) → check_from k false (ccc c) Yes text ≢ Maybe →
+        cond b No (
+          elim (quick_property k false c) [
+            Yes ↦ check_from k false (ccc c) Yes text
+          | No ↦ No
+          | Maybe ↦ check_from k false (ccc c) Maybe text
+          ]) ≢ Maybe
+    go true _ = λ isn't. cc only isn't
+    go false later = rw (property_is k false c) (go2 (text_eq (decomposition k c) [ c ]) later)
+
+pub quick-maybe : (k composed : Bool) (text : List ℕ) → quick_check k composed text ≡ Maybe → composed ≡ true
+unfolding quick_check
+quick-maybe k true _ _ = refl
+quick-maybe k false text is = absurd (decomposed-never_maybe k 0 text is)

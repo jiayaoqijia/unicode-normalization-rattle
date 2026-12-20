@@ -1,0 +1,76 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What two characters compose to, and what a Hangul syllable is made of.
+
+use crate::tables::{PAIRS, SALTS};
+
+ghost { from Rattle.core.specs.Text.Utf8 use IsScalar };
+ghost { from Rattle.unicode_normalization.specs.Iterating use optional };
+
+const S_BASE: u32 = 0xAC00;
+const L_BASE: u32 = 0x1100;
+const V_BASE: u32 = 0x1161;
+const T_BASE: u32 = 0x11A7;
+const S_COUNT: u32 = 11172;
+const L_COUNT: u32 = 19;
+const V_COUNT: u32 = 21;
+const T_COUNT: u32 = 28;
+
+#[inline(always)]
+#[total]
+fn character(code: u32) -> char
+    requires { IsScalar code }
+    ensures { result ≡ code }
+{
+    match char::from_u32(code) {
+        Some(c) => c,
+        None => '\0',
+    }
+}
+
+/// The two or three jamo of a Hangul syllable.
+#[inline]
+#[total]
+pub(crate) fn jamo(syllable: char) -> (char, char, Option<char>)
+    requires { specs.is_syllable syllable ≡ true }
+    ensures parts { specs.jamo syllable ≡ result.0 ∷ result.1 ∷ optional result.2 }
+    ensures starters {
+        (specs.ccc result.0 ≡ 0) × (specs.ccc result.1 ≡ 0)
+        × ((last : ℕ) → result.2 ≡ Some last → specs.ccc last ≡ 0)
+    }
+{
+    let s = syllable as u32 - S_BASE;
+    let t = s % T_COUNT;
+    (
+        character(L_BASE + s / (V_COUNT * T_COUNT)),
+        character(V_BASE + s % (V_COUNT * T_COUNT) / T_COUNT),
+        if t == 0 { None } else { Some(character(T_BASE + t)) },
+    )
+}
+
+/// The character that the two compose to, if there is one.
+#[total]
+pub fn compose(a: char, b: char) -> Option<char>
+    ensures { result ≡ specs.composite a b }
+{
+    let (first, second) = (a as u32, b as u32);
+    if second < 0x300 {
+        return None;
+    }
+    if L_BASE <= first && first < L_BASE + L_COUNT && V_BASE <= second && second < V_BASE + V_COUNT {
+        return Some(character(S_BASE + ((first - L_BASE) * V_COUNT + (second - V_BASE)) * T_COUNT));
+    }
+    if S_BASE <= first
+        && first < S_BASE + S_COUNT
+        && T_BASE < second
+        && second < T_BASE + T_COUNT
+        && (first - S_BASE) % T_COUNT == 0
+    {
+        return Some(character(first + (second - T_BASE)));
+    }
+    let key = first.wrapping_mul(0x9E37_79B1).wrapping_add(second);
+    let salt = SALTS[(key.wrapping_mul(0x9E37_79B9) >> 22) as usize] as u32;
+    let found = PAIRS[(key.wrapping_mul(0x85EB_CA6B + 2 * salt) >> 22) as usize];
+    if found.0 == a && found.1 == b { Some(found.2) } else { None }
+}

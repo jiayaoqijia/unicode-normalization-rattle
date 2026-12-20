@@ -1,0 +1,170 @@
+// Copyright 2026 The unicode-normalization-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What the packed tables say of a character, in one number.
+
+use std::marker::Model;
+
+use crate::tables::{
+    CANONICAL_INDEX, CANONICAL_POOL, CANONICAL_ROWS, COMPATIBLE_INDEX, COMPATIBLE_POOL, COMPATIBLE_ROWS,
+};
+
+ghost { from Rattle.unicode_normalization.specs.Rows use IsTable, Reading, Says, halves, is_kept, joins, starts_with_mark };
+
+/// No character from here on has a row.
+const HIGHEST: u32 = 0x30000;
+
+/// The tables for one kind of decomposition. In a clause, it is whether that is compatibility decomposition.
+#[derive(Clone, Copy)]
+pub(crate) struct Table {
+    compatible: bool,
+    index: &'static [u16; 3072],
+    rows: &'static [u64],
+    pool: &'static [char],
+    ghost right: { IsTable compatible index.now (halves rows.now) pool.now },
+}
+
+impl Model for Table {
+    ghost Value = { Bool };
+    ghost Table = { λ compatible _ _ _. compatible };
+}
+
+/// A character's row in a table.
+#[derive(Clone, Copy)]
+pub(crate) struct Row {
+    compatible: bool,
+    c: char,
+    row: u32,
+    pool: &'static [char],
+    ghost right: { Says compatible pool.now c row },
+}
+
+impl Model for Row {
+    ghost Value = { Reading };
+    ghost Row = { λ compatible c _ _. record { compatible = compatible; c = c } };
+}
+
+#[inline(always)]
+#[total]
+pub(crate) fn canonical() -> Table
+    ensures { result ≡ false }
+{
+    Table { compatible: false, index: &CANONICAL_INDEX, rows: &CANONICAL_ROWS, pool: &CANONICAL_POOL }
+}
+
+#[inline(always)]
+#[total]
+pub(crate) fn compatible() -> Table
+    ensures { result ≡ true }
+{
+    Table { compatible: true, index: &COMPATIBLE_INDEX, rows: &COMPATIBLE_ROWS, pool: &COMPATIBLE_POOL }
+}
+
+impl Table {
+    #[inline(always)]
+    #[total]
+    pub(crate) fn row(self, c: char) -> Row
+        ensures { result ≡ record { compatible = self; c = c } }
+    {
+        let code = c as u32;
+        let row = if code < HIGHEST {
+            let at = self.index[(code / 64) as usize] as usize * 64 + (code % 64) as usize;
+            let pair = self.rows[at / 2];
+            if at % 2 == 0 { (pair % (1 << 32)) as u32 } else { (pair >> 32) as u32 }
+        } else {
+            0
+        };
+        Row { compatible: self.compatible, c, row, pool: self.pool }
+    }
+}
+
+impl Row {
+    /// The combining class.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn class(self) -> u8
+        ensures { result ≡ specs.ccc self.c }
+    {
+        (self.row % 256) as u8
+    }
+
+    /// Whether the row says nothing of a decomposition, and has class 0.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn is_fixed(self) -> bool
+        ensures {
+            result ≡ true → (specs.ccc self.c ≡ 0) × (specs.decomposition self.compatible self.c ≡ [ self.c ])
+        }
+    {
+        self.row % 0x4000 == 0
+    }
+
+    /// Whether the character is its own decomposition.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn is_whole(self) -> bool
+        ensures { (result ≡ true) ↔ (specs.decomposition self.compatible self.c ≡ [ self.c ]) }
+    {
+        self.row / 256 % 64 == 0
+    }
+
+    #[inline(always)]
+    #[total]
+    pub(crate) fn is_syllable(self) -> bool
+        ensures { result ≡ specs.is_syllable self.c }
+    {
+        self.row / 0x2000 % 2 == 1
+    }
+
+    /// Whether the decomposition starts with a mark.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn starts_with_mark(self) -> bool
+        ensures { result ≡ starts_with_mark (specs.decomposition self.compatible self.c) }
+    {
+        self.row / 0x20000 % 2 == 1
+    }
+
+    /// Whether what comes before can change what becomes of this character in a composed form.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn joins(self) -> bool
+        ensures { result ≡ joins self.compatible self.c }
+    {
+        self.row / 0x4000 % 2 == 1
+    }
+
+    /// Whether the character by itself isn't in the composed form.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn is_changed(self) -> bool
+        ensures { result ≡ not (is_kept self.compatible self.c) }
+    {
+        self.row / 0x8000 % 2 == 1
+    }
+
+    /// Whether the character is in the composed form, and may compose with one before it.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn may_compose(self) -> bool
+        ensures {
+            result
+              ≡ (is_kept self.compatible self.c && specs.starts_with_second (specs.decomposition self.compatible self.c))
+        }
+    {
+        self.row / 0x10000 % 2 == 1
+    }
+
+    /// The decomposition of a character that has one and isn't a Hangul syllable.
+    #[inline]
+    #[total]
+    pub(crate) fn parts(self) -> &'static [char]
+        requires syllable { specs.is_syllable self.c ≡ false }
+        requires whole { specs.decomposition self.compatible self.c ≢ [ self.c ] }
+        ensures { result.now ≡ specs.decomposition self.compatible self.c }
+    {
+        let start = (self.row / 0x40000) as usize;
+        let len = (self.row / 256 % 32) as usize;
+        &self.pool[start..start + len]
+    }
+}

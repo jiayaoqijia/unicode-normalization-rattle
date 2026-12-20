@@ -1,0 +1,126 @@
+-- Copyright 2026 The unicode-normalization-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Which texts stay the same in a composed form, one character after the other.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.unicode_normalization.specs use
+    ccc, compose, compose_after, composite, decompose, decomposition, is_blocked, is_reorderable, is_second, order, put
+from Rattle.unicode_normalization.specs.Laws.Composing use
+    Step, after_head, after_length, composes, starter_first, starts, stays, step
+from Rattle.unicode_normalization.specs.Laws.Ordering use
+    Fits, IsOrdered, before_starter, means_reorderable, order-append, order-order_left, order-ordered, order-split,
+    order_is, ordered_left, ordered_pair, ordered_right, put_fits, reorderable_means
+from Rattle.unicode_normalization.specs.Laws.Recomposing use
+    AreAtoms, Facts, decompose-append, decompose_is, order-atoms, order_right
+from native.Bool use eqb, leb, ltb
+from native.List use length, lengths
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A composite whose first part composes back from its decomposition
+
+grows_after : (l : ℕ) (between x : List ℕ) (a b p : ℕ) → compose_after l between x ≡ [ a ] → composite a b ≡ some p →
+    compose_after l between (x ++ [ b ]) ≡ [ p ]
+unfolding compose_after is_blocked
+grows_after l [] [] a b p is found = last (step l [] b)
+  where
+    same : l ≡ a
+    same = cc only is
+    last : Step l [] b → compose_after l [] [ b ] ≡ [ p ]
+    last (composes q _ other next) =
+        let equal : q ≡ p = cc only (other, found, same) in next [] ∙ ap (λ it. [ it ]) equal
+    last (starts nothing _ _) = absurd (cc only (nothing, found, same))
+    last (stays nothing _ _) = absurd (cc only (nothing, found, same))
+grows_after l (_ ∷ _) [] a b p is _ = absurd (cc only is)
+grows_after l between (c ∷ x) a b p is found =
+    go (step l between c) (λ q. grows_after q between x a b p) (grows_after l (between ++ [ c ]) x a b p)
+  where
+    go : Step l between c →
+        ((q : ℕ) → compose_after q between x ≡ [ a ] → composite a b ≡ some p →
+          compose_after q between (x ++ [ b ]) ≡ [ p ]) →
+        (compose_after l (between ++ [ c ]) x ≡ [ a ] → composite a b ≡ some p →
+          compose_after l (between ++ [ c ]) (x ++ [ b ]) ≡ [ p ]) →
+        compose_after l between (c ∷ x ++ [ b ]) ≡ [ p ]
+    go (composes q _ _ next) with_q _ = next (x ++ [ b ]) ∙ with_q q (sym (next x) ∙ is) found
+    go (starts _ _ next) _ _ =
+        let one : length (l ∷ between ++ compose_after c [] x) ≡ 1 = ap length (sym (next x) ∙ is) in
+        let more : 0 < length (compose_after c [] x) = after_length c [] x in
+        absurd (grind (lengths, one, more))
+    go (stays _ _ next) _ later = next (x ++ [ b ]) ∙ later (sym (next x) ∙ is) found
+
+pub grows : (x : List ℕ) (a b p : ℕ) → ccc a ≡ 0 → compose x ≡ [ a ] → composite a b ≡ some p →
+    compose (x ++ [ b ]) ≡ [ p ]
+unfolding compose
+grows [] a b p _ is _ = absurd (cc only is)
+grows (c ∷ x) a b p zero is found = go (eqb (ccc c) 0) refl is
+  where
+    go : (z : Bool) → eqb (ccc c) 0 ≡ z → cond z (compose_after c [] x) (c ∷ compose x) ≡ [ a ] →
+        cond z (compose_after c [] (x ++ [ b ])) (c ∷ compose (x ++ [ b ])) ≡ [ p ]
+    go true _ is = grows_after c [] x a b p is found
+    go false positive is =
+        let same : c ≡ a = cc only is in
+        absurd (grind only (positive, ap ccc same, zero))
+
+-- ---- Characters that stay the same by themselves
+
+abbrev pub AreWhole : (compatibly : Bool) → List ℕ → Type 0
+AreWhole _ [] = Unit {0}
+AreWhole k (c ∷ text) = (compose (decomposition k c) ≡ [ c ]) × AreWhole k text
+
+pub whole-append : (k : Bool) (a b : List ℕ) → AreWhole k a → AreWhole k b → AreWhole k (a ++ b)
+whole-append _ [] _ _ second = second
+whole-append k (c ∷ a) b (first, more) second = (first, whole-append k a b more second)
+
+compose-one : (c : ℕ) → compose [ c ] ≡ [ c ]
+unfolding compose compose_after
+compose-one c = go (eqb (ccc c) 0)
+  where
+    go : (z : Bool) → cond z [ c ] [ c ] ≡ [ c ]
+    go true = refl
+    go false = refl
+
+pub atoms-whole : (k : Bool) (text : List ℕ) → AreAtoms k text → AreWhole k text
+atoms-whole _ [] _ = tt
+atoms-whole k (c ∷ text) (is, rest) = (ap compose is ∙ compose-one c, atoms-whole k text rest)
+
+mod _ (k : Bool) (facts : Facts k) where
+  after-whole : (l : ℕ) (between text : List ℕ) → ccc l ≡ 0 → compose (decomposition k l) ≡ [ l ] →
+      AreAtoms k between → AreAtoms k text → AreWhole k (compose_after l between text)
+  unfolding compose_after
+  after-whole l between [] _ is marks _ = (is, atoms-whole k between marks)
+  after-whole l between (c ∷ text) zero is marks (atom, rest) =
+      go (step l between c) (λ p zero_p is_p. after-whole p between text zero_p is_p marks rest)
+        (λ zero_c. after-whole c [] text zero_c (ap compose atom ∙ compose-one c) tt rest)
+        (after-whole l (between ++ [ c ]) text zero is (atoms_and between marks) rest)
+    where
+      atoms_and : (a : List ℕ) → AreAtoms k a → AreAtoms k (a ++ [ c ])
+      atoms_and [] _ = (atom, tt)
+      atoms_and (b ∷ a) (first, more) = (first, atoms_and a more)
+      go : Step l between c →
+          ((p : ℕ) → ccc p ≡ 0 → compose (decomposition k p) ≡ [ p ] → AreWhole k (compose_after p between text)) →
+          (ccc c ≡ 0 → AreWhole k (compose_after c [] text)) →
+          AreWhole k (compose_after l (between ++ [ c ]) text) → AreWhole k (compose_after l between (c ∷ text))
+      go (composes p _ found next) with_p _ _ =
+          subst (AreWhole k) (sym (next text))
+            (with_p p (facts.starters l c p found)
+              (ap compose (facts.splits l c p found ∙ ap (λ it. decomposition k l ++ it) atom)
+              ∙ grows (decomposition k l) l c p zero is found))
+      go (starts _ zero_c next) _ with_c _ =
+          subst (AreWhole k) (sym (next text))
+            (is, whole-append k between (compose_after c [] text) (atoms-whole k between marks) (with_c zero_c))
+      go (stays _ _ next) _ _ later = subst (AreWhole k) (sym (next text)) later
+
+  -- Every character of a composed text is the same in that form by itself.
+  pub compose-whole : (text : List ℕ) → AreAtoms k text → AreWhole k (compose text)
+  unfolding compose
+  compose-whole [] _ = tt
+  compose-whole (c ∷ text) (atom, rest) = go (eqb (ccc c) 0) refl (compose-whole text rest)
+    where
+      go : (z : Bool) → eqb (ccc c) 0 ≡ z → AreWhole k (compose text) →
+          AreWhole k (cond z (compose_after c [] text) (c ∷ compose text))
+      go true zero _ = after-whole c [] text (grind only zero) (ap compose atom ∙ compose-one c) tt rest
+      go false _ later = (ap compose atom ∙ compose-one c, later)
